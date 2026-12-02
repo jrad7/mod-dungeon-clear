@@ -28,6 +28,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "Util/DcSpellCooldownCompat.h"
 
 namespace
 {
@@ -93,7 +94,8 @@ namespace
                      "warlock to buff)",
                      p->GetName());
         }
-        if (p->HasSpellCooldown(DcBreathSource::SPELL_ELIXIR_OF_WATER_BREATHING))
+        if (DcCooldown::Has(p, DcBreathSource::SPELL_ELIXIR_OF_WATER_BREATHING,
+                            DcBreathSource::ITEM_ELIXIR_OF_WATER_BREATHING))
             return false;
         DcFormGate::DropBlockingForm(p, elixir);
         SpellCastTargets targets;

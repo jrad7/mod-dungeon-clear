@@ -45,6 +45,7 @@
 #include "Lab/DcLabPaths.h"
 #include "Lab/DcLabPuppet.h"
 #include "Lab/DcLabRecorder.h"
+#include "Util/DcSpellCooldownCompat.h"
 
 namespace
 {
@@ -368,7 +369,7 @@ void DcLabJob::ResetParty()
         if (p->GetMaxPower(POWER_MANA) > 0)
             p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_RAGE, 0);
-        p->RemoveAllSpellCooldown();
+        DcCooldown::ResetAll(p);
         p->UnsummonAllTotems();  // a Searing Totem outlived its run into the next
         p->RemoveAllDynObjects();  // a Flamestrike still burning where the pack respawns
         if (Pet* pet = p->GetPet())

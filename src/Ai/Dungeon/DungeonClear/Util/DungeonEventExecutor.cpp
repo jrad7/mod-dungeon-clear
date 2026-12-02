@@ -48,6 +48,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
+#include "Util/DcSpellCooldownCompat.h"
 
 namespace
 {
@@ -1426,7 +1427,7 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
             //    crate that simply never counted. Walking 48-81yd between crates
             //    usually covers the wait; this makes that an optimisation rather
             //    than an assumption.
-            if (step.spellId && bot->HasSpellCooldown(step.spellId))
+            if (step.spellId && DcCooldown::Has(bot, step.spellId, step.itemId))
                 return StepResult::Running;
 
             // The item use (an instant cast here, but never assume) is already in

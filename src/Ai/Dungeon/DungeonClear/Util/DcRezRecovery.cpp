@@ -20,6 +20,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
 #include "TestRun/DcTestDungeonRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
+#include "Util/DcSpellCooldownCompat.h"
 
 #include <algorithm>
 #include <mutex>
@@ -599,7 +600,7 @@ namespace DcRezRecovery
             -> SpellInfo const*
         {
             for (uint32 spellId : spellIds)
-                if (!p->HasSpellCooldown(spellId))
+                if (!DcCooldown::Has(p, spellId))
                     return sSpellMgr->GetSpellInfo(spellId);
             return nullptr;
         };
