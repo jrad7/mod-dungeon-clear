@@ -821,13 +821,8 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
     if (!DcLeaderSignal::GetLeaderCampHold(bot, camp, passive))
         return false;
 
-    // Healers hold at camp like everyone else but are pinned with the "stay"
-    // strategy instead of "+passive" (ApplyFollowerPassive) so they can heal the
-    // tank through the drag-back without RUNNING FORWARD to close heal range —
-    // "stay" suppresses playerbots' reach-to-heal movement while leaving the
-    // cast-heal action free. The position pin below still applies — we only stop
-    // OWNING the tick once they're parked AND someone needs a heal, so the combat
-    // engine can run the in-place heal cast.
+    // The multipliers suppress stock chase during a healer hold. Yield to the
+    // rotation for an in-place heal once the healer is in range.
     bool const isHealer = PlayerbotAI::IsHeal(bot);
 
     // SCRIPTED PULL: nobody may be INSIDE THE ROOM, ever.
@@ -915,14 +910,8 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
         DcFollowerLifecycle::UnmarkFollowing(bot->GetGUID());
     }
 
-    // Held ranged healer: clamp its movement so it can APPROACH the tank to reach
-    // heal range but NEVER cross to the threat side of it. The healer carries the
-    // "stay" pin (ApplyFollowerPassive) which disables every stock mover — so on
-    // the yield below the cast-heal fires but nothing can walk the bot, killing
-    // the overshoot where a pure ranged healer ran past the tank to a heal/follow
-    // point that sits behind the tank (and behind = toward the pack when the tank
-    // faces camp on the drag-back). DC supplies the approach itself, clamped to
-    // the camp side of the heal target, so "approach yes, never past the tank".
+    // Supply the approach ourselves, clamped to the camp side of the target.
+    // A stock approach behind a tank facing camp can run right into the pack.
     if (passive && isHealer)
     {
         Unit* const healTarget = AI_VALUE(Unit*, DcKey::Stock::PartyToHeal);
@@ -934,8 +923,7 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
                                  bot->IsWithinLOSInMap(healTarget);
             if (canCast)
             {
-                // In range + LOS: hold here and YIELD so the (movement-suppressed)
-                // cast-heal lands in place. "stay" guarantees no mover runs.
+                // In range + LOS: stop here and yield to the heal cast.
                 DcMovement::StopBot(bot, DcMovement::Stop::Soft);
                 DC_PULL_TRACE("[DC:{}] healer: in range -> casting in place", bot->GetName());
                 return false;

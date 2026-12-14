@@ -70,14 +70,8 @@ namespace
     std::set<ObjectGuid> g_dcFollowingPlayers;
     std::mutex g_dcFollowingMutex;
 
-    // GUIDs of followers DC has put into the mod-playerbots "passive" combat
-    // strategy for an advanced pull. Tracked so ReapStrandedPassives is the
-    // single authoritative teardown — it removes passive the moment the leader
-    // leaves a holding pull phase, even for a follower that got dragged into
-    // combat (its own engines can't self-heal a passive-lock mid-fight). Only
-    // passive DC itself applied lives here; a player's manual passive is never
-    // recorded, so it's never clobbered.
-    std::set<ObjectGuid> g_dcPassivePlayers;
+    // One release schedule for passive followers and movement-only healer holds.
+    DcCampHolds g_dcCampHolds;
     std::mutex g_dcPassiveMutex;
 
     // Followers are released from passive on a short delay AFTER the leader
@@ -92,37 +86,13 @@ namespace
     // freed the instant its owner drops passive charges in and bodies the pack
     // before the tank has settled aggro, botching the pull. Maps a follower GUID
     // to the getMSTime() deadline at which its pet flips back to REACT_DEFENSIVE.
-    // Guarded by g_dcPassiveMutex (same lifecycle as g_dcPassivePlayers).
+    // Guarded by g_dcPassiveMutex.
     std::map<ObjectGuid, uint32> g_dcPetReleaseAt;
-
-    // Healers held at camp are pinned with the "stay" strategy (not "+passive" —
-    // they must keep casting heals) so playerbots' reach-to-heal MOVEMENT
-    // (ReachTargetAction early-outs on HasStrategy("stay")) is suppressed and the
-    // healer tops the tank off IN PLACE instead of running forward to chase heal
-    // range. Maps a healer GUID to the bitmask of states DC added the strategy in
-    // (bit0 = BOT_STATE_COMBAT, bit1 = BOT_STATE_NON_COMBAT) so release strips
-    // exactly what we applied and leaves a player's own manual "stay" alone.
-    // Guarded by g_dcPassiveMutex (same lifecycle as g_dcPassivePlayers).
-    std::map<ObjectGuid, uint8> g_dcHealerStayStates;
-
-    // "stay" and "follow" are siblings in mod-playerbots' MovementStrategyContext
-    // (constructed with supportsSiblings = true), and Engine::addStrategy removes
-    // every sibling of the strategy it adds. So `+stay` SILENTLY DELETES the bot's
-    // "follow" strategy from that engine, and the inverse `-stay` does NOT restore
-    // it (removeStrategy never re-adds siblings). Left unrepaired, a healer we pin
-    // loses "follow" for good and just stands there once the run ends / `dc off`
-    // — the "healer stuck in stay" bug. (DPS are unaffected: they get "+passive",
-    // which lives in the combat-strategy context and never touches "follow".)
-    // Maps a healer GUID to the bitmask of states where our `+stay` actually
-    // evicted a present "follow" (bit0 = COMBAT, bit1 = NON_COMBAT) so release
-    // restores exactly what we clobbered — and leaves alone a state that had no
-    // "follow" to begin with. Guarded by g_dcPassiveMutex.
-    std::map<ObjectGuid, uint8> g_dcHealerFollowStates;
 }
 
 // Flip any pets whose post-owner-release grace window has elapsed back to
 // REACT_DEFENSIVE. Kept separate from the player sweep below because pet
-// releases outlive g_dcPassivePlayers: the owner is dropped from that set the
+// releases outlive g_dcCampHolds: the owner is dropped from the registry the
 // instant it's freed, but its pet stays scheduled here for a few more seconds.
 static void ReapPetReleases()
 {
@@ -226,6 +196,13 @@ void DcFollowerLifecycle::EnsureTankBearForm(Player* bot)
     if (!botAI->DoSpecificAction("dire bear form", Event(), true))
         botAI->DoSpecificAction("bear form", Event(), true);
 }
+
+DcCampHolds::Kind DcFollowerLifecycle::CampHold(ObjectGuid follower)
+{
+    std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
+    return g_dcCampHolds.Get(follower);
+}
+
 void DcFollowerLifecycle::ApplyFollowerPassive(Player* follower)
 {
     if (!follower)
@@ -234,12 +211,8 @@ void DcFollowerLifecycle::ApplyFollowerPassive(Player* follower)
     if (!botAI)
         return;
 
-    {
-        std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-        // Already DC-managed — nothing to do (idempotent across hold ticks).
-        if (g_dcPassivePlayers.count(follower->GetGUID()))
-            return;
-    }
+    if (CampHold(follower->GetGUID()) != DcCampHolds::Kind::None)
+        return;
 
     // Fresh hold -> fresh camp-safety grace latch. The latch lives in the
     // follower's own pull-context copy and is never Reset() there (the FSM reset
@@ -248,59 +221,17 @@ void DcFollowerLifecycle::ApplyFollowerPassive(Player* follower)
     botAI->GetAiObjectContext()
         ->GetValue<DcPullContext&>(DcKey::PullContext)->Get().campSafetySince = 0;
 
-    // Healers are deliberately NOT made fully passive: they must keep casting
-    // heals on the tank through the drag-back. But they ARE pinned with the
-    // "stay" strategy, which disables EVERY stock mover that voluntarily checks
-    // HasStrategy("stay") — reach-to-heal (ReachTargetAction), the melee/behind
-    // formation positioning (CombatFormationMoveAction), etc. The bug this fixes:
-    // a held healer ran PAST the tank into the pack. When the camp-hold yields the
-    // tick for the healer to cast, some stock mover would walk it to a heal/follow
-    // point that sits BEHIND the tank — and "behind the tank" is toward the pack
-    // while the tank faces camp on the drag-back. With "stay" no mover can run on
-    // that yield, so the cast-heal fires in place; the camp-hold action itself
-    // drives a CLAMPED approach (DcPullPlanner::ComputeHealApproach) when the tank
-    // is out of heal range, so the healer can still close the gap but never crosses
-    // to the threat side of the tank. We join g_dcPassivePlayers so
-    // ReapStrandedPassives releases the healer (clearing the stay pin) on the SAME
-    // schedule as the held DPS — it only advances once they do. Any aggro a heal
-    // still pulls is the tank's to taunt off; the pet stays defensive (untouched).
+    // Borrowing +stay also activates return-to-stay and evicts follow/guard.
+    // Block autonomous chase in the two multipliers instead. No saved point or
+    // player strategy is ours to change, even if orders change mid-pull.
     if (PlayerbotAI::IsHeal(follower))
     {
-        uint8 added = 0;
-        // Record per state whether our `+stay` is about to evict a present
-        // "follow" sibling, so release can put exactly that back (see
-        // g_dcHealerFollowStates). The check must run BEFORE ChangeStrategy("+stay")
-        // — afterwards the sibling is already gone.
-        uint8 followEvicted = 0;
-        if (!botAI->HasStrategy("stay", BOT_STATE_COMBAT))
-        {
-            if (botAI->HasStrategy("follow", BOT_STATE_COMBAT))
-                followEvicted |= 0x1;
-            botAI->ChangeStrategy("+stay", BOT_STATE_COMBAT);
-            added |= 0x1;
-        }
-        if (!botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
-        {
-            if (botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT))
-                followEvicted |= 0x2;
-            botAI->ChangeStrategy("+stay", BOT_STATE_NON_COMBAT);
-            added |= 0x2;
-        }
         {
             std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-            g_dcPassivePlayers.insert(follower->GetGUID());
-            g_dcHealerStayStates[follower->GetGUID()] = added;
-            // Only record an eviction we actually caused this pin; if the bot was
-            // already pinned (added==0 for that state) we did not touch "follow",
-            // so the prior pin's record (if any) must survive untouched.
-            if (followEvicted)
-                g_dcHealerFollowStates[follower->GetGUID()] |= followEvicted;
-            // Re-holding within the post-release grace window: cancel any pending
-            // pet release so a defensive pet isn't flipped unexpectedly.
+            g_dcCampHolds.Add(follower->GetGUID(), DcCampHolds::Kind::Healer);
             g_dcPetReleaseAt.erase(follower->GetGUID());
         }
-        DC_PULL_DEBUG("[DC:{}] advanced-pull: healer pinned at camp (stay, heals only)",
-                      follower->GetName());
+        DC_PULL_DEBUG("[DC:{}] advanced-pull: healer held at camp", follower->GetName());
         DcLabTap::Passive(follower->GetGUID().GetRawValue(), true);
         return;
     }
@@ -316,7 +247,7 @@ void DcFollowerLifecycle::ApplyFollowerPassive(Player* follower)
 
     {
         std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-        g_dcPassivePlayers.insert(follower->GetGUID());
+        g_dcCampHolds.Add(follower->GetGUID(), DcCampHolds::Kind::Passive);
         // Re-holding within the post-release grace window: cancel the pending
         // pet release so the pet we just set passive isn't flipped back.
         g_dcPetReleaseAt.erase(follower->GetGUID());
@@ -330,62 +261,21 @@ void DcFollowerLifecycle::RemoveFollowerPassive(Player* follower)
     if (!follower)
         return;
 
-    uint8 healerStay = 0;
-    uint8 followRestore = 0;
-    bool isHealerStay = false;
+    DcCampHolds::Kind hold;
     {
         std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-        // Only strip passive we applied; a manual passive was never recorded.
-        if (!g_dcPassivePlayers.erase(follower->GetGUID()))
+        hold = g_dcCampHolds.Release(follower->GetGUID());
+        if (hold == DcCampHolds::Kind::None)
             return;
-        // The release is happening now — drop any armed graceful-release timer.
         g_dcPlayerReleaseAt.erase(follower->GetGUID());
-        // A held healer carries the "stay" pin instead of "+passive": remember
-        // which states WE added so we strip exactly those (and leave a player's
-        // own manual stay alone).
-        auto it = g_dcHealerStayStates.find(follower->GetGUID());
-        if (it != g_dcHealerStayStates.end())
-        {
-            isHealerStay = true;
-            healerStay = it->second;
-            g_dcHealerStayStates.erase(it);
-        }
-        // ...and which states had their "follow" sibling evicted by our `+stay`,
-        // so we can put it back. Always cleared here so a stale record can't leak.
-        auto fit = g_dcHealerFollowStates.find(follower->GetGUID());
-        if (fit != g_dcHealerFollowStates.end())
-        {
-            followRestore = fit->second;
-            g_dcHealerFollowStates.erase(fit);
-        }
     }
     DcLabTap::Passive(follower->GetGUID().GetRawValue(), false);
 
+    if (hold == DcCampHolds::Kind::Healer)
+        return;  // no strategies or pet state to restore
+
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(follower))
     {
-        // Healer release: drop the movement pin so it can rejoin the party, then
-        // fall through (a held healer was never made passive, so the passive
-        // strip below is a harmless no-op and the pet was never touched).
-        if (isHealerStay)
-        {
-            if ((healerStay & 0x1) && botAI->HasStrategy("stay", BOT_STATE_COMBAT))
-                botAI->ChangeStrategy("-stay", BOT_STATE_COMBAT);
-            if ((healerStay & 0x2) && botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
-                botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
-            // Restore the "follow" strategy our `+stay` evicted (sibling removal in
-            // Engine::addStrategy). Without this the healer keeps no movement
-            // strategy in its non-combat engine and just stands there once the run
-            // ends / `dc off` — the "healer stuck in stay" bug. Guard on HasStrategy
-            // so we never double-add if something re-installed it meanwhile.
-            if ((followRestore & 0x1) && !botAI->HasStrategy("follow", BOT_STATE_COMBAT))
-                botAI->ChangeStrategy("+follow", BOT_STATE_COMBAT);
-            if ((followRestore & 0x2) && !botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT))
-                botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
-            DC_PULL_DEBUG("[DC:{}] advanced-pull: healer released (stay cleared, "
-                          "follow restored: {})", follower->GetName(), followRestore);
-            return;
-        }
-
         if (botAI->HasStrategy("passive", BOT_STATE_COMBAT))
             botAI->ChangeStrategy("-passive", BOT_STATE_COMBAT);
 
@@ -410,16 +300,13 @@ void DcFollowerLifecycle::RemoveFollowerPassive(Player* follower)
 void DcFollowerLifecycle::ReapStrandedPassives()
 {
     // Apply any due pet releases first: these persist after the owner has been
-    // dropped from g_dcPassivePlayers, so they must run even when the player
-    // sweep below early-returns on an empty set.
+    // dropped from g_dcCampHolds, so they must run even when no holds remain.
     ReapPetReleases();
 
     std::vector<ObjectGuid> marked;
     {
         std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-        if (g_dcPassivePlayers.empty())
-            return;
-        marked.assign(g_dcPassivePlayers.begin(), g_dcPassivePlayers.end());
+        marked = g_dcCampHolds.Snapshot();
     }
 
     for (ObjectGuid guid : marked)
@@ -433,13 +320,8 @@ void DcFollowerLifecycle::ReapStrandedPassives()
         if (!player || !player->IsInWorld() || !GET_PLAYERBOT_AI(player))
         {
             std::lock_guard<std::mutex> lock(g_dcPassiveMutex);
-            g_dcPassivePlayers.erase(guid);
+            g_dcCampHolds.Release(guid);
             g_dcPlayerReleaseAt.erase(guid);
-            g_dcHealerStayStates.erase(guid);
-            // Engine gone -> its strategies (stay AND the "follow" we evicted) are
-            // rebuilt fresh by AiFactory on the next bot, so there is nothing to
-            // restore; just drop the record so it can't leak.
-            g_dcHealerFollowStates.erase(guid);
             continue;
         }
 

@@ -1634,7 +1634,7 @@ bool DcPullPlanner::IsPartySetAtCamp(Player* leader, Position const& camp, float
         if (member->GetExactDist(&camp) > setRadius)
             return false;
         // Healers are deliberately never made fully passive (ApplyFollowerPassive
-        // pins them with "stay" instead so they can heal the tank through the
+        // gates chase instead so they can heal the tank through the
         // drag-back), so requiring the passive strategy from them here would wait
         // out the full Forming timeout on EVERY pull with a healer in the group —
         // the gate would block on a flag the camp-hold code is designed never to
