@@ -23,6 +23,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEscapeLeap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFlightLeg.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFollowerLifecycle.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLyceumCloseUpDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcOculusPlan.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
@@ -303,12 +304,27 @@ static bool ChaseWakesSleepingRoomBoss(Player* bot, AiObjectContext* context, Ac
         chaseEnd, DcEngageGeometry::RoomAggroSphereRadius(tank, boss), boss->IsInCombat());
 }
 
+static bool ConflictsWithHealerHold(Player* bot, std::string const& name)
+{
+    return DcCampHolds::Blocks(name,
+        [bot] { return PlayerbotAI::IsHeal(bot); },
+        [bot] { return DcFollowerLifecycle::CampHold(bot->GetGUID()); },
+        [bot] {
+            Position camp;
+            bool passive = false;
+            return DcLeaderSignal::GetLeaderCampHold(bot, camp, passive) && passive;
+        });
+}
+
 float DungeonClearMultiplier::GetValue(Action* action)
 {
     if (!action || !botAI || !bot)
         return 1.0f;
 
     std::string const& name = action->getName();
+
+    if (ConflictsWithHealerHold(bot, name))
+        return 0.0f;
 
     if (float const clamp = RazorgorePossessionClamp(bot, name); clamp != 1.0f)
         return clamp;
@@ -521,6 +537,9 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
         return 1.0f;
 
     std::string const& name = action->getName();
+
+    if (ConflictsWithHealerHold(bot, name))
+        return 0.0f;
 
     // Threat lead, combat engine. The non-combat multiplier can only hold the
     // OPENER; once a follower is fighting, every damage action (rotation, Frost

@@ -30,6 +30,7 @@
 
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFollowerLifecycle.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLabTap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Util/DcEngineAccess.h"
@@ -532,6 +533,7 @@ void DcLabRecorder::SampleFrame()
                     b.target = t->GetGUID().GetRawValue();
                 b.passive = ai->HasStrategy("passive", BOT_STATE_COMBAT);
                 b.stay = ai->HasStrategy("stay", BOT_STATE_COMBAT) || ai->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+                b.healerHeld = DcFollowerLifecycle::CampHold(p->GetGUID()) == DcCampHolds::Kind::Healer;
             }
             else
             {

@@ -11,10 +11,100 @@
 
 #include "gtest/gtest.h"
 #include "DcPullDecision.h"
+#include "DcCampHolds.h"
 
 using DcPullDecision::DecidePull;
 using DcPullDecision::PullObservation;
 using DcPullDecision::PullVerdict;
+
+TEST(DcCampHolds, PlayerCanReplaceStayDuringHoldAndKeepItOnRelease)
+{
+    DcCampHolds holds;
+    ObjectGuid const healer(uint64(1));
+    auto blocked = [&](std::string_view action) {
+        return DcCampHolds::Blocks(action, [] { return true; }, [&] { return holds.Get(healer); },
+                                   [] { return false; });
+    };
+
+    holds.Add(healer, DcCampHolds::Kind::Healer);
+    EXPECT_TRUE(blocked("follow"));
+    EXPECT_FALSE(blocked("stay chat shortcut"));
+    // The player reorders stay and is displaced. Repeated hold ticks must not
+    // take ownership of the order or prevent the return to its saved position.
+    holds.Add(healer, DcCampHolds::Kind::Healer);
+    EXPECT_FALSE(blocked("move to position"));
+    EXPECT_EQ(holds.Release(healer), DcCampHolds::Kind::Healer);
+    EXPECT_FALSE(blocked("move to position"));
+    EXPECT_FALSE(blocked("follow"));
+    EXPECT_EQ(holds.Release(healer), DcCampHolds::Kind::None);
+}
+
+TEST(DcCampHolds, WaitForAttackCannotRepositionAHeldHealerOnCombatEntry)
+{
+    DcCampHolds holds;
+    ObjectGuid const healer(uint64(1));
+    bool incoming = true;
+    auto blocked = [&] {
+        return DcCampHolds::Blocks("wait for attack keep safe distance", [] { return true; },
+                                   [&] { return holds.Get(healer); }, [&] { return incoming; });
+    };
+
+    // The wait multiplier can suppress camp registration on the first tick.
+    EXPECT_TRUE(blocked());
+    holds.Add(healer, DcCampHolds::Kind::Healer);
+    incoming = false;
+    EXPECT_TRUE(blocked());
+    holds.Release(healer);
+    EXPECT_FALSE(blocked());
+}
+
+TEST(DcCampHolds, GuardDoesNotLetEmergencyHealReachPreemptTheCampApproach)
+{
+    DcCampHolds holds;
+    ObjectGuid const healer(uint64(1)), other(uint64(2));
+    bool incoming = true;
+    auto blocked = [&](ObjectGuid guid, std::string_view action) {
+        return DcCampHolds::Blocks(action, [&] { return guid == healer; },
+                                   [&] { return holds.Get(guid); }, [&] { return incoming; });
+    };
+
+    // Emergency reach can run before the first camp action. Guard and the
+    // clamped approach must remain eligible, and an in-range heal must cast.
+    EXPECT_TRUE(blocked(healer, "reach party member to heal"));
+    holds.Add(healer, DcCampHolds::Kind::Healer);
+    holds.Add(other, DcCampHolds::Kind::Passive);
+    incoming = false; // graceful release delay still holds this healer
+    EXPECT_TRUE(blocked(healer, "reach party member to heal"));
+    EXPECT_FALSE(blocked(healer, "move to position"));
+    EXPECT_FALSE(blocked(healer, "dungeon clear stay at camp"));
+    EXPECT_FALSE(blocked(healer, "holy light"));
+    EXPECT_FALSE(blocked(other, "reach party member to heal"));
+    EXPECT_TRUE(blocked(healer, "combat formation move"));
+    EXPECT_TRUE(blocked(healer, "reach spell"));
+    EXPECT_TRUE(blocked(healer, "set behind"));
+    holds.Release(healer);
+    EXPECT_FALSE(blocked(healer, "reach party member to heal"));
+    EXPECT_EQ(holds.Release(other), DcCampHolds::Kind::Passive);
+}
+
+TEST(DcCampHolds, NonHealerNeverTakesTheHoldLock)
+{
+    // Every tank and DPS evaluates these actions each tick. The role check
+    // must come before the hold lookup (a mutex) and the leader lookup.
+    bool looked = false;
+    auto blocked = [&](std::string_view action) {
+        return DcCampHolds::Blocks(action, [] { return false; },
+                                   [&] { looked = true; return DcCampHolds::Kind::Healer; },
+                                   [&] { looked = true; return true; });
+    };
+
+    EXPECT_FALSE(blocked("follow"));
+    EXPECT_FALSE(blocked("reach melee"));
+    EXPECT_FALSE(blocked("reach spell"));
+    EXPECT_FALSE(blocked("reach party member to heal"));
+    EXPECT_FALSE(blocked("wait for attack keep safe distance"));
+    EXPECT_FALSE(looked);
+}
 
 namespace
 {

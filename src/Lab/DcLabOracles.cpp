@@ -337,7 +337,7 @@ namespace DcLabOracles
                 {
                     if (b.guid == ix.tank || ix.IsHuman(b.guid))
                         continue;
-                    bool const held = (b.passive || b.stay) && !(f.dc.valid && f.dc.partyReleased);
+                    bool const held = b.Held() && !(f.dc.valid && f.dc.partyReleased);
                     if (!held || !b.alive)
                     {
                         hpAtHold.erase(b.guid);
@@ -385,7 +385,7 @@ namespace DcLabOracles
                         lastDmg[b.guid] = {b.dmgDone, f.t};
                     if (ix.Role(b.guid) != "dps" || ix.IsHuman(b.guid))
                         continue;
-                    bool const held = b.passive || b.stay ||
+                    bool const held = b.Held() ||
                                       (f.dc.valid && (Holding(f.dc.phase) || f.dc.scoutAggro) && !f.dc.partyReleased);
                     bool const gate = tIn && fightOn && f.t - tankSince >= c.o4TankFightMs && b.alive && !held;
                     if (!gate)
@@ -478,7 +478,7 @@ namespace DcLabOracles
                                 continue;
                             if (!live(f))
                                 allLive = false;
-                            if (!b->passive && !b->stay)
+                            if (!b->Held())
                                 held = false;
                             if (!first)
                             {

@@ -166,6 +166,7 @@ namespace DcLab
                                .Add("alive", s.alive).Add("cbt", s.inCombat)
                                .Add("eng", EngineName(s.engine)).Guid("vic", s.victim)
                                .Guid("tgt", s.target).Add("passive", s.passive).Add("stay", s.stay)
+                               .Add("healerHeld", s.healerHeld)
                                .Add("cast", s.casting).Add("dmg", s.dmgDone).Add("heal", s.healDone)
                                .Str()
                         << '\n';
@@ -325,6 +326,8 @@ namespace DcLab
                 s.target = v["tgt"].AsU64();
                 s.passive = v["passive"].AsBool();
                 s.stay = v["stay"].AsBool();
+                // Before healerHeld existed, DC held a healer by adding stay.
+                s.healerHeld = v.Has("healerHeld") ? v["healerHeld"].AsBool() : s.stay;
                 s.casting = v["cast"].AsBool();
                 s.dmgDone = v["dmg"].AsU64();
                 s.healDone = v["heal"].AsU64();

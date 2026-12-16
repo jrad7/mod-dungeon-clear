@@ -6,6 +6,7 @@
 #ifndef _DC_FOLLOWER_LIFECYCLE_H
 #define _DC_FOLLOWER_LIFECYCLE_H
 
+#include "DcCampHolds.h"
 #include "ObjectGuid.h"
 
 class Player;
@@ -46,10 +47,9 @@ public:
     // ApplyFollowerPassive adds it (and sets the bot's pet passive) once, and
     // records the player in a registry; RemoveFollowerPassive reverses both. Both
     // are idempotent and only touch passive that DC itself applied — a passive a
-    // player set manually is left alone. HEALERS are exempt: ApplyFollowerPassive
-    // skips them so they keep the camp hold but stay free to heal the tank through
-    // the drag-back (the camp-hold action yields the tick for a parked healer so
-    // its heals fire). ReapStrandedPassives runs every world
+    // player set manually is left alone. For healers the hold only gates stock
+    // chase actions, leaving the healer free to cast and its strategies untouched.
+    // ReapStrandedPassives runs every world
     // tick (from the same WorldScript as ReapOrphanedFollows) and is the
     // SINGLE authoritative teardown: it removes DC passive from any registered
     // player whose leader is no longer in a holding pull phase (pull released /
@@ -58,6 +58,8 @@ public:
     // a teardown while the combat engine is passive-locked. The valve also aborts
     // the pull when a held, passive follower drops below the safety HP floor.
     static void ApplyFollowerPassive(Player* follower);
+
+    static DcCampHolds::Kind CampHold(ObjectGuid follower);
 
     static void RemoveFollowerPassive(Player* follower);
 

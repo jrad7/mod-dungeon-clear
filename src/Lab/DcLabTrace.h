@@ -115,10 +115,13 @@ namespace DcLab
         std::uint64_t victim = 0;    // GetVictim() — what it is auto-attacking
         std::uint64_t target = 0;    // AI "current target" (or selection for a human)
         bool passive = false;        // "passive" strategy in the combat engine
-        bool stay = false;           // "stay" strategy (held healer)
+        bool stay = false;           // "stay" strategy, e.g. a player's order; not a hold
+        bool healerHeld = false;     // DC movement-only healer hold (older traces: their `stay`)
         bool casting = false;
         std::uint64_t dmgDone = 0;   // cumulative damage dealt to non-party units
         std::uint64_t healDone = 0;  // cumulative healing done
+
+        bool Held() const { return passive || healerHeld; }
     };
 
     struct DcSample
