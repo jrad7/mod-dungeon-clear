@@ -326,7 +326,8 @@ namespace DcLab
                 s.target = v["tgt"].AsU64();
                 s.passive = v["passive"].AsBool();
                 s.stay = v["stay"].AsBool();
-                s.healerHeld = v["healerHeld"].AsBool();
+                // Before healerHeld existed, DC held a healer by adding stay.
+                s.healerHeld = v.Has("healerHeld") ? v["healerHeld"].AsBool() : s.stay;
                 s.casting = v["cast"].AsBool();
                 s.dmgDone = v["dmg"].AsU64();
                 s.healDone = v["heal"].AsU64();

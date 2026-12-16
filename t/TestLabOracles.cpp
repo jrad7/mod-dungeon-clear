@@ -317,6 +317,35 @@ TEST(DcLabOracles, O3RecognizesHealerHoldWithoutAStayStrategyAfterReplay)
     EXPECT_EQ(Oracle(back, "O3").verdict, Verdict::Fail);
 }
 
+TEST(DcLabOracles, O3CountsStayAsAHoldOnlyInOlderTraces)
+{
+    auto hurtHealerOnStay = [](Frame& f) {
+        BotSample& healer = B(f, H);
+        healer.stay = true;
+        healer.hpPct = static_cast<std::uint8_t>(100 - f.t / 50);
+    };
+
+    // A player's stay order in a current trace is not a hold.
+    Builder current;
+    current.Frames(3000, hurtHealerOnStay);
+    Trace back;
+    std::size_t bad = 0;
+    ASSERT_TRUE(FromJsonl(ToJsonl(current.tr), back, &bad));
+    EXPECT_NE(Oracle(back, "O3").verdict, Verdict::Fail);
+
+    // Traces written before healerHeld existed recorded the healer hold as stay.
+    std::string legacy = ToJsonl(current.tr);
+    std::string const field = ",\"healerHeld\":false";
+    ASSERT_NE(legacy.find(field), std::string::npos);
+    for (std::size_t at = legacy.find(field); at != std::string::npos; at = legacy.find(field, at))
+        legacy.erase(at, field.size());
+    Trace old;
+    ASSERT_TRUE(FromJsonl(legacy, old, &bad));
+    ASSERT_FALSE(old.frames.empty());
+    EXPECT_TRUE(B(old.frames.front(), H).healerHeld);
+    EXPECT_EQ(Oracle(old, "O3").verdict, Verdict::Fail);
+}
+
 TEST(DcLabOracles, O3HeldMemberHurt)
 {
     Builder b;
