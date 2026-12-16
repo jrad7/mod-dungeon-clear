@@ -307,11 +307,12 @@ static bool ChaseWakesSleepingRoomBoss(Player* bot, AiObjectContext* context, Ac
 static bool ConflictsWithHealerHold(Player* bot, std::string const& name)
 {
     return DcCampHolds::Blocks(name,
+        [bot] { return PlayerbotAI::IsHeal(bot); },
         [bot] { return DcFollowerLifecycle::CampHold(bot->GetGUID()); },
         [bot] {
             Position camp;
             bool passive = false;
-            return PlayerbotAI::IsHeal(bot) && DcLeaderSignal::GetLeaderCampHold(bot, camp, passive) && passive;
+            return DcLeaderSignal::GetLeaderCampHold(bot, camp, passive) && passive;
         });
 }
 

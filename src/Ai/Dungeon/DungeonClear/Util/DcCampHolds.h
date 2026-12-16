@@ -47,9 +47,10 @@ public:
 
     // Both engines use the resolved action name. In particular neither the
     // stay/guard return ("move to position") nor chat commands are chases.
-    // Resolve the hold lazily: unrelated actions need no lock or leader lookup.
-    template <typename Lookup, typename Incoming>
-    static bool Blocks(std::string_view action, Lookup lookup, Incoming incoming)
+    // Resolve the hold lazily: unrelated actions and non-healers need no lock
+    // or leader lookup. Only healers take a Healer hold.
+    template <typename IsHealer, typename Lookup, typename Incoming>
+    static bool Blocks(std::string_view action, IsHealer isHealer, Lookup lookup, Incoming incoming)
     {
         // Emergency heal reach can outrank the first camp tick. Wait-for-attack
         // exempts its own repositioning but can veto that tick altogether.
@@ -59,6 +60,8 @@ public:
             action != "reach party member to resurrect" && action != "reach pull" &&
             action != "follow" && action != "combat formation move" && action != "set behind" &&
             action != "feral charge - bear" && action != "feral charge - cat")
+            return false;
+        if (!isHealer())
             return false;
 
         Kind const kind = lookup();
