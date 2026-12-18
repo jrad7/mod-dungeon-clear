@@ -6,6 +6,7 @@
 #include "gtest/gtest.h"
 
 #include <cmath>
+#include <initializer_list>
 #include <vector>
 
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
@@ -18,6 +19,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPoolExitDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRawPathDrive.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 
 // Blackfathom Deeps (map 48): the pure kernels behind the party-wide chains
 // (the raw-path cursor, the follower release rule, the fall volume, the breath
@@ -39,6 +41,45 @@ namespace
     {
         return {G3D::Vector3(0, 0, 0), G3D::Vector3(10, 0, 0), G3D::Vector3(20, 0, 0),
                 G3D::Vector3(30, 0, 0)};
+    }
+
+    struct WaveCreature
+    {
+        uint32 entry;
+        float distance;
+        bool reachable{true};
+        bool summoned{true};
+        bool alive{true};
+
+        uint32 GetEntry() const { return entry; }
+        bool IsAlive() const { return alive; }
+        bool IsSummon() const { return summoned; }
+    };
+
+    struct FireAnchor
+    {
+        float GetDistance(WaveCreature const* creature) const { return creature->distance; }
+        bool IsWithinDist(WaveCreature const* creature, float range) const
+        {
+            return GetDistance(creature) < range;
+        }
+        bool InSamePhase(WaveCreature const*) const { return true; }
+    };
+
+    WaveCreature const* ScanWave(EventStep const& step,
+                                std::initializer_list<WaveCreature const*> creatures,
+                                bool requireReachable)
+    {
+        auto eligible = [=](WaveCreature const* candidate)
+        {
+            return !requireReachable || candidate->reachable;
+        };
+        float range = step.radius;
+        WaveCreature const* target = nullptr;
+        for (WaveCreature const* creature : creatures)
+            if (DcEventCreatureSearch::Consider(FireAnchor{}, creature, step, range, eligible))
+                target = creature;
+        return target;
     }
 }
 
@@ -386,9 +427,10 @@ TEST(DungeonEventBlackfathom, FiresNeverReclickAndWaitForThePortal)
         EXPECT_EQ(use.goEntry, fires[i]) << i;
         EXPECT_EQ(use.skipIfDataId, 1 + i) << "TYPE_FIRE" << i + 1;
         EXPECT_EQ(use.skipIfDataValue, 3u) << "DONE";
-        EXPECT_GE(use.radius, 95.0f) << "a kill step can drag the tank ~88yd onto the static snapjaws";
+        EXPECT_GE(use.radius, 95.0f) << "the tank can chase a wave away from the fires";
         EXPECT_EQ(kill.kind, EventStepKind::KillCreature) << i;
         EXPECT_TRUE(kill.engage) << i;
+        EXPECT_TRUE(kill.summonsOnly) << i;
         EXPECT_EQ(kill.creatureEntry, waves[i]) << i;
         EXPECT_GE(kill.radius, 86.0f) << "both spawn ends sit 43yd out";
     }
@@ -396,6 +438,70 @@ TEST(DungeonEventBlackfathom, FiresNeverReclickAndWaitForThePortal)
     EXPECT_EQ(ev->steps[9].goEntry, 21117u);
     EXPECT_EQ(ev->steps[9].wantState, 0u) << "GO_STATE_ACTIVE";
     EXPECT_TRUE(DcEventDoorRegistry::IsScriptOnly(21117));
+}
+
+TEST(DungeonEventBlackfathom, WaveSeekSkipsNearerUnreachableSummon)
+{
+    DungeonEvent const* ev = Ev(5);
+    ASSERT_NE(ev, nullptr);
+    EventStep const& wave = ev->steps.at(6);
+    WaveCreature const wrongFloor{4823, 12.0f, /*reachable*/ false};
+    WaveCreature const reachable{4823, 34.0f};
+    EXPECT_EQ(ScanWave(wave, {&wrongFloor, &reachable}, /*requireReachable*/ true), &reachable);
+    EXPECT_EQ(ScanWave(wave, {&reachable, &wrongFloor}, /*requireReachable*/ true), &reachable);
+}
+
+TEST(DungeonEventBlackfathom, UnreachableLiveSummonWaitsRatherThanSkippingWave)
+{
+    DungeonEvent const* ev = Ev(5);
+    ASSERT_NE(ev, nullptr);
+    EventStep const& wave = ev->steps.at(6);
+    WaveCreature const wrongFloor{4823, 12.0f, /*reachable*/ false};
+    EXPECT_EQ(ScanWave(wave, {&wrongFloor}, /*requireReachable*/ true), nullptr);
+    auto const* remaining = ScanWave(wave, {&wrongFloor}, /*requireReachable*/ false);
+    ASSERT_EQ(remaining, &wrongFloor);
+
+    DungeonEventProgress prog;
+    prog.BeginEvent(ev->id, 1000);
+    prog.stepIndex = 6;
+    auto const result = remaining ? StepResult::Running : StepResult::Done;
+    EXPECT_EQ(DungeonEventExecutor::Advance(*ev, prog, result, 1200, 30000),
+              EventDriveOutcome::Running);
+    EXPECT_EQ(prog.stepIndex, 6u);
+}
+
+TEST(DungeonEventBlackfathom, WaveSeekKeepsNearestReachableSummon)
+{
+    DungeonEvent const* ev = Ev(5);
+    ASSERT_NE(ev, nullptr);
+    EventStep const& wave = ev->steps.at(6);
+    WaveCreature const farther{4823, 34.0f};
+    WaveCreature const nearer{4823, 12.0f};
+    WaveCreature const staticSpawn{4823, 8.0f, /*reachable*/ true, /*summoned*/ false};
+    WaveCreature const nextWave{4978, 5.0f};
+    EXPECT_EQ(ScanWave(wave, {&farther, &nearer, &staticSpawn, &nextWave},
+                       /*requireReachable*/ true), &nearer);
+}
+
+TEST(DungeonEventBlackfathom, StaticCrustaceanDoesNotHoldCompletedWaveThree)
+{
+    DungeonEvent const* ev = Ev(5);
+    ASSERT_NE(ev, nullptr);
+    EventStep const& wave = ev->steps.at(6);
+    WaveCreature const deadSummon{4823, 12.0f, /*reachable*/ true, /*summoned*/ true, /*alive*/ false};
+    WaveCreature const lowerFloorSpawn{4823, 50.0f, /*reachable*/ false, /*summoned*/ false};
+    auto const* remaining = ScanWave(wave, {&deadSummon, &lowerFloorSpawn},
+                                     /*requireReachable*/ false);
+    ASSERT_EQ(remaining, nullptr);
+
+    DungeonEventProgress prog;
+    prog.BeginEvent(ev->id, 1000);
+    prog.stepIndex = 6;
+    auto const result = remaining ? StepResult::Running : StepResult::Done;
+    EXPECT_EQ(DungeonEventExecutor::Advance(*ev, prog, result, 1200, 30000),
+              EventDriveOutcome::Running);
+    ASSERT_EQ(prog.stepIndex, 7u);
+    EXPECT_EQ(ev->steps[prog.stepIndex].goEntry, 21121u);
 }
 
 TEST(DungeonEventBlackfathom, RosterSkipsSerrakisAndInsertsFourObjectivesInNaturalOrder)
