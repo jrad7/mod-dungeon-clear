@@ -270,7 +270,20 @@ namespace
             return StepResult::Done;
         DungeonEvent const* ev = DungeonEventRegistry::Find(bot->GetMapId(), prog.eventId);
         DcChainState& st = context->GetValue<DcChainState&>(DcKey::ChainState)->Get();
-        if (!ev || !DcPartyWideChain::StragglersResolved(bot, *ev, st, nowMs))
+        if (!ev)
+            return StepResult::Running;
+        if (step.partyJumpLandingMaxZ)
+        {
+            // Publish the tank's landing so followers can start their own jumps.
+            // A timed-out follower is not across; let the step stall, not port it.
+            if (!st.arrivedMs)
+                st.arrivedMs = nowMs;
+            if (!DcPartyWideChain::AllFollowersLanded(bot, step))
+                return StepResult::Running;
+            st.done = true;
+            return StepResult::Done;
+        }
+        if (!DcPartyWideChain::StragglersResolved(bot, *ev, st, nowMs))
             return StepResult::Running;
         float lx = step.x, ly = step.y, lz = step.z;
         if (step.kind == EventStepKind::RawPath && !step.path.empty())

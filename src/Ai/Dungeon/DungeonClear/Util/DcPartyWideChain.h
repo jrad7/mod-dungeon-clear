@@ -108,6 +108,14 @@ namespace DcChainRelease
             return true;
         return nowMs - ahead.startedMs >= spacingMs;
     }
+
+    // A single jump to a shared shelf has no intermediate stone to vacate.
+    // Release each follower independently once the tank lands in this run.
+    inline bool MayStartVerifiedJump(DcChainState const& leader, DungeonEvent const& ev,
+                                     uint32 instanceId)
+    {
+        return leader.ev == &ev && leader.instanceId == instanceId && leader.arrivedMs != 0;
+    }
 }
 
 namespace DcPartyWideChain
@@ -163,6 +171,9 @@ namespace DcPartyWideChain
     // DC_CHAIN_STRAGGLER_MS has passed since the leader arrived (stamps
     // `st.arrivedMs` on first call) — the caller then pulls the stragglers.
     bool StragglersResolved(Player* leader, DungeonEvent const& ev, DcChainState& st, uint32 nowMs);
+
+    // Verified jumps cannot complete on a timeout or a follower's done flag.
+    bool AllFollowersLanded(Player* leader, EventStep const& landing);
 
     // Mark every alive bot follower's chain for `ev` done (after a straggler
     // teleport, so a pulled bot does not keep driving a chain it was lifted off).
