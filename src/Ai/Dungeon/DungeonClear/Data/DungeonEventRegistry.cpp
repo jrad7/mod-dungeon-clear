@@ -423,6 +423,13 @@ EventBuilder& EventBuilder::KillCreatureEngage(uint32 creatureEntry, uint32 coun
     return *this;
 }
 
+EventBuilder& EventBuilder::SummonsOnly()
+{
+    if (!_ev.steps.empty())
+        _ev.steps.back().summonsOnly = true;
+    return *this;
+}
+
 EventBuilder& EventBuilder::EngageOnlyWhenActive()
 {
     if (!_ev.steps.empty())
