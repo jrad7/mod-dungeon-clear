@@ -20,6 +20,7 @@ class Unit;
 class Creature;
 class Map;
 struct DungeonBossInfo;
+struct ScriptedPullStage;
 struct EventStep;
 struct DungeonEvent;
 struct DungeonEventProgress;
@@ -151,6 +152,19 @@ protected:
     // every EngageDirect consumer (room clear, run-event, stalled fallback)
     // inherits the skirt without its own copy.
     bool EngageDirect(Unit* target);
+
+    // Hold the tank out of `stage`'s pack while its gate boss can reach it
+    // (ScriptedPullStage::gate): stand still, or step back first if the tank is
+    // inside the pack's aggro, and report the wait. Returns true when it held, so
+    // the caller owns the tick; false when the gate is open or `stage` has none.
+    // `pack` is a member of it, or null before one is resolved. Notes the hold on
+    // DcPullContext either way, which is what stops the pull's timers.
+    bool HoldForPatrolGate(ScriptedPullStage const& stage, Unit* pack);
+
+    // The tag leg of a latched gated stage while its gate boss can reach the pack: walk to the
+    // hold point and wait there, back to it if the tank is nearer the pack (DcPatrolGateLeg).
+    // True while it owns the tick; false when the gate is open or the pack already tagged.
+    bool DriveGatedTagLeg(ScriptedPullStage const& stage, Unit* pack, bool tagged, float arriveRadius);
 
     // Drive the ACTIVE objective's KillCreature-ENGAGE step (KillCreatureEngage):
     // find the nearest reachable live creature of the step's entry and EngageDirect

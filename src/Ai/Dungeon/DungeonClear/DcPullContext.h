@@ -11,6 +11,7 @@
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLabTap.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPatrolGate.h"
 
 // Advanced-pull (LOS pull-to-camp) sub-phase. The leader's private control state
 // AND the cross-context signal followers read to decide when to hold + go passive
@@ -261,6 +262,19 @@ struct DcPullContext
                                                  // and is cleared only by the party
                                                  // topping up or the stage going away.
                                                  // Same contract as the patrol wait.
+    uint32      gateHeldMs = 0;                  // ms of this phase a patrol gate held
+                                                 // the pull (ScriptedPullStage::gate);
+                                                 // PhaseElapsedMs takes it out of the
+                                                 // watchdogs. Cleared with the phase.
+    uint32      gateHeldSince = 0;               // ms the current hold began; 0 = open
+    uint32      gateHeldAtStand = 0;             // gateHeldMs when the tank reached the stand spot
+    uint32      gateWaitMs = 0;                  // last ms any path held (`dc status`)
+    uint32      gateWaitEntry = 0;               // the boss that held it
+    uint32      gateTraceMs = 0;                 // last ms the hold was traced
+    uint32      strandLookMs = 0;                // last ms stranded-recovery looked while a gated
+                                                 // stage held the driver at its hold point; 0 = not
+    bool        gateMoving = false;              // the driver's step towards the hold point or away
+                                                 // from the pack is under way (stopped once at its start)
     bool        scriptedForced = false;          // the scripted stage RAISED the
                                                  // pull-mode bool (a plan runs at
                                                  // any pull setting, exactly like a
@@ -503,6 +517,7 @@ struct DcPullContext
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(DcPullPhase::Engage), nowMs);
         phase = DcPullPhase::Engage;
         phaseSince = nowMs;
+        gateHeldMs = gateHeldSince = gateHeldAtStand = 0;
         tagTarget = ObjectGuid::Empty;
         // Per-PULL for the same reason tagTarget is: the next pull of this stage — a
         // re-pull after a fizzle, or the next stage of the plan — has to walk to a
@@ -533,6 +548,49 @@ struct DcPullContext
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(p), nowMs);
         phase = p;
         phaseSince = nowMs;
+        gateHeldMs = gateHeldSince = gateHeldAtStand = 0;
+    }
+
+    // A patrol gate (ScriptedPullStage::gate) held or let the pull go on this tick.
+    void NoteGateHold(bool holds, uint32 nowMs)
+    {
+        if (holds)
+        {
+            if (!gateHeldSince)
+                gateHeldSince = nowMs ? nowMs : 1;
+        }
+        else if (gateHeldSince)
+        {
+            gateHeldMs += nowMs - gateHeldSince;
+            gateHeldSince = 0;
+        }
+    }
+
+    // ms of this phase the gate has held so far, the current hold included.
+    uint32 GateHeldMs(uint32 nowMs) const
+    {
+        return gateHeldMs + (gateHeldSince ? nowMs - gateHeldSince : 0u);
+    }
+
+    // The tank is on the stand spot now: what the gate held before it is no part of the
+    // walk-in's creep clock.
+    void NoteAtStand(uint32 nowMs)
+    {
+        scriptedAtStandMs = nowMs;
+        gateHeldAtStand = GateHeldMs(nowMs);
+    }
+
+    // ms of this phase the gate has held since the tank reached the stand spot.
+    uint32 GateHeldSinceStandMs(uint32 nowMs) const
+    {
+        return GateHeldMs(nowMs) - gateHeldAtStand;
+    }
+
+    // ms in this phase with the gate's wait taken out; what every watchdog that ends
+    // in a tag or a walk-in measures. Equals nowMs - phaseSince without a gate.
+    uint32 PhaseElapsedMs(uint32 nowMs) const
+    {
+        return DcPatrolGateElapsed(nowMs - phaseSince, GateHeldMs(nowMs));
     }
 
     // Camp-safety valve outcome (pure — gtested via TestPullDecisions). A held

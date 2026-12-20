@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPatrolGate.h"
 
 class Player;
 class Unit;
@@ -143,6 +144,23 @@ struct ScriptedPullStage
     // Tank stand spot: the one place with line of sight to THIS pack and to
     // nothing else. The tag leg walks here first and pulls from here.
     float standX{0.0f}, standY{0.0f}, standZ{0.0f};
+
+    // Where a gated stage's tank waits while the gate holds, apart from the tag spot: a tag spot
+    // can lie inside the gate boss's reach at the end of his path, so the tank waits on a point
+    // outside it. (0,0,0) => wait on the stand spot, as every row without a gate does.
+    float waitX{0.0f}, waitY{0.0f}, waitZ{0.0f};
+
+    bool HasWaitPoint() const
+    {
+        return waitX != 0.0f || waitY != 0.0f || waitZ != 0.0f;
+    }
+    // The point the tank waits on while a gate holds.
+    void HoldPoint(float& x, float& y, float& z) const
+    {
+        x = HasWaitPoint() ? waitX : standX;
+        y = HasWaitPoint() ? waitY : standY;
+        z = HasWaitPoint() ? waitZ : standZ;
+    }
 
     // The pack, as a cylinder: everything in `entries` within `packRadius` (2D)
     // and `packZBand` (vertical half-band) of (packX,packY,packZ). Sized to hold
@@ -283,12 +301,32 @@ struct ScriptedPullStage
     {
         return avoidX != 0.0f || avoidY != 0.0f || avoidZ != 0.0f;
     }
+
+    // WAIT FOR A PATROLLING BOSS. While `gateBossEntry` is alive and can reach the
+    // pack by `gate`'s rule, the stage neither tags it, walks to it nor hands it to
+    // the walk-in engage, and nothing releases it on a timer: a boss who walks back
+    // down onto a pack pulled at the wrong moment joins the fight, and a tank that
+    // gives up waiting is that pull. 0 => no gate; every row without one is unchanged.
+    uint32 gateBossEntry{0};
+    DcPatrolGate gate{};
 };
 
 // Vertical tolerance, in yards, for the arm-range test (a bot on the room's floor
 // vs an anchor coordinate measured a fraction of a yard off it). Deliberately
 // loose: the arm gate is about "have we walked up to the room yet", not precision.
 inline constexpr float DC_SCRIPTED_PULL_ARM_ZBAND = 20.0f;
+
+// How close the tank walks to a point of a row with a hold point, the hold point and the tag
+// spot, before it waits or casts. Both are placed against a margin (outside an aggro, inside
+// an opener's range) of a few yards, so a camp's 5yd arrival would stop it on the wrong side.
+inline constexpr float DC_SCRIPTED_PULL_POINT_ARRIVE = 1.5f;
+
+// The arrival radius for the walk to `s`'s points: the tight one for a row with a hold point,
+// else the caller's camp radius. One choice for the hold leg and the tag leg alike.
+inline float ScriptedPullArriveRadius(ScriptedPullStage const& s, float campArrive)
+{
+    return s.HasWaitPoint() ? DC_SCRIPTED_PULL_POINT_ARRIVE : campArrive;
+}
 
 // How far past the stand spot the tag walk-in may travel, in yards.
 //
@@ -749,6 +787,16 @@ public:
     // Nearest live, reachable pack member of `s` — the pull target for the stage.
     static Unit* NearestPackMember(Player* bot, AiObjectContext* ctx,
                                    ScriptedPullStage const& s);
+
+    // --- patrol gate ------------------------------------------------------
+    // Can `s`'s gate boss reach its pack right now? False for a row without a gate,
+    // and when he is dead or not loaded.
+    static bool GateHolds(Player* bot, AiObjectContext* ctx, ScriptedPullStage const& s);
+    // The gated row whose pack `u` is a member of (entry and volume), holding or not,
+    // or nullptr. How the walk-in engage tells a gated pack from any other mob.
+    static ScriptedPullStage const* GatedStageOf(Unit const* u);
+    // The same by entry and position, so a pack is found without a latched stage.
+    static ScriptedPullStage const* GatedStageAt(uint32 mapId, uint32 entry, float x, float y, float z);
 };
 
 #endif  // _PLAYERBOT_SCRIPTEDPULLREGISTRY_H
