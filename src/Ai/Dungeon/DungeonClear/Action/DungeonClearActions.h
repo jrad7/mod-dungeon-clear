@@ -154,7 +154,8 @@ protected:
     bool EngageDirect(Unit* target);
 
     // Hold the tank out of `stage`'s pack while its gate boss can reach it
-    // (ScriptedPullStage::gate): stand still, or step back first if the tank is
+    // (ScriptedPullStage::gate): walk to the stage's hold point and wait there,
+    // or for a stage without one stand still, stepping back first if the tank is
     // inside the pack's aggro, and report the wait. Returns true when it held, so
     // the caller owns the tick; false when the gate is open or `stage` has none.
     // `pack` is a member of it, or null before one is resolved. Notes the hold on
@@ -165,6 +166,9 @@ protected:
     // hold point and wait there, back to it if the tank is nearer the pack (DcPatrolGateLeg).
     // True while it owns the tick; false when the gate is open or the pack already tagged.
     bool DriveGatedTagLeg(ScriptedPullStage const& stage, Unit* pack, bool tagged, float arriveRadius);
+
+    // The walk to `stage`'s hold point and the wait on it, once the gate binds the tank.
+    bool HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius);
 
     // Drive the ACTIVE objective's KillCreature-ENGAGE step (KillCreatureEngage):
     // find the nearest reachable live creature of the step's entry and EngageDirect

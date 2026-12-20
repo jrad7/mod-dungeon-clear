@@ -392,16 +392,22 @@ bool DungeonClearEngageActionBase::DriveGatedTagLeg(ScriptedPullStage const& sta
     if (!PatrolGateBinds(bot, context, stage, pack) || tagged)
         return false;
 
-    // The driver gets into position and waits there, as a player does, on the hold point: outside
-    // the gate boss's reach. The tag spot is walked to once the gate opens.
+    // The walk to the tag spot starts from the hold point once the gate opens, and over again
+    // whenever it closes.
+    return HoldOnHoldPoint(stage, pack, arriveRadius);
+}
+
+bool DungeonClearEngageActionBase::HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius)
+{
+    // The tank waits, as a player does, on the hold point: outside the gate boss's reach.
     float hx, hy, hz;
     stage.HoldPoint(hx, hy, hz);
     Position const hold(hx, hy, hz);
     float const toHold = bot->GetExactDist(&hold);
     bool const nearer = pack && bot->GetExactDist2d(pack) < hold.GetExactDist2d(pack);
-    // The walk to the tag spot starts over from the hold point whenever the gate closes again.
+    // The tank leaves any stand spot it held, so its time there starts over.
     context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().scriptedAtStandMs = 0;
-    switch (DcPatrolGateLeg(true, toHold, nearer, tagged, arriveRadius))
+    switch (DcPatrolGateLeg(true, toHold, nearer, /*tagged*/ false, arriveRadius))
     {
         case DcGateLeg::WalkToHold:
         case DcGateLeg::BackToHold:
@@ -431,6 +437,10 @@ bool DungeonClearEngageActionBase::HoldForPatrolGate(ScriptedPullStage const& st
 {
     if (!PatrolGateBinds(bot, context, stage, pack))
         return false;
+
+    // A row with a hold point waits on it, wherever the tank stands.
+    if (stage.HasWaitPoint())
+        return HoldOnHoldPoint(stage, pack, DC_SCRIPTED_PULL_POINT_ARRIVE);
 
     // Standing still inside the pack's aggro waits for the boss and the pack together, so step
     // straight away from the nearest member of the pack. No walkable point there: stand.
