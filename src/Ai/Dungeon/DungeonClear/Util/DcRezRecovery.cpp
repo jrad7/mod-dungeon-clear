@@ -8,6 +8,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+#include "Ai/Dungeon/DungeonClear/Value/DungeonClearPullModeCurrentValue.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
@@ -367,7 +368,7 @@ namespace
                          "-> pull FSM reset; the party stops holding a camp nobody is "
                          "dragging to", owner->GetName(), static_cast<uint32>(pull.phase),
                          pull.scriptedStage, pull.HasCamp() ? "set" : "none");
-                pull.Reset();
+                DungeonClearPullModeCurrentValue::ResetPullTransient(owner, ownerAI->GetAiObjectContext());
             }
         }
 
@@ -894,7 +895,7 @@ namespace DcRezRecovery
         // cluster `dc on` clears, minus the run-level toggles — the run stays
         // ENABLED and re-enters the normal advance pipeline from the entrance.
         AiObjectContext* ctx = ownerAI->GetAiObjectContext();
-        ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get().Reset();
+        DungeonClearPullModeCurrentValue::ResetPullTransient(owner, ctx);
         ctx->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().Reset();
         ctx->GetValue<ChunkedPathfinder::Result&>(DcKey::LongPath)->Reset();
         ctx->GetValue<uint32>(DcKey::StickyBoss)->Set(0u);

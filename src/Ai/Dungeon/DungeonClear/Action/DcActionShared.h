@@ -178,6 +178,11 @@ namespace DcActionShared
     // pull / engage the next boss.
     bool IsBetweenPullsReady(Player* bot, AiObjectContext* context);
 
+    // The pool checkpoint can run before the normal pull scan or while an
+    // already-issued route glide is still in flight.
+    bool ZfPoolCheckpointDue(Player* bot, AiObjectContext* context);
+    bool TryZfPoolCheckpoint(PlayerbotAI* botAI, Player* bot, AiObjectContext* context);
+
     // Build (or refresh) the long-range route to `target` and cache it on the
     // approach state; the advance ladder and the engage fallbacks both call it.
     void EnsureLongPath(Player* bot, AiObjectContext* ctx, DcApproachState& appr,

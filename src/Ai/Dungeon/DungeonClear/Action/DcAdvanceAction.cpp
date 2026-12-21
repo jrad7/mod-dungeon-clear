@@ -37,6 +37,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ZulFarrakPoolPull.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproachIo.h"
@@ -69,6 +70,23 @@ using namespace DcActionShared;
 
 namespace
 {
+    bool ApproachingPoolCheckpoint(Player* bot, AiObjectContext* context, DungeonBossInfo const& next)
+    {
+        if (!DcZulFarrakPoolPull::IsApproach(bot->GetMapId(), next.entry) || bot->IsInCombat())
+            return false;
+        DcPullContext const& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        return pull.CanOpenZfPool();
+    }
+
+    std::optional<G3D::Vector3> PoolCheckpointBefore(Player* bot, AiObjectContext* context,
+                                                     DungeonBossInfo const& next, G3D::Vector3 const& to)
+    {
+        if (!ApproachingPoolCheckpoint(bot, context, next))
+            return std::nullopt;
+        return DcZulFarrakPoolPull::CheckpointCrossing(
+            G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), to);
+    }
+
     // MoveTo-returned-false counter. Raised from 2 to 8 because dedup
     // (IsDuplicateMove returning true while the bot is making real progress
     // on the prior move) was tripping the original threshold during normal
@@ -1160,7 +1178,9 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoPursue(AdvanceState
 
     // DcMoveTo drops any stale long-path escort glide (so it doesn't keep driving
     // the bot toward the spawn anchor) before steering at the live boss.
-    bool const chasing = DcMoveTo(next->mapId, bossX, bossY, bossZ,
+    G3D::Vector3 const bossPoint(bossX, bossY, bossZ);
+    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, bossPoint).value_or(bossPoint);
+    bool const chasing = DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                                 /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                                 /*exact_waypoint*/ false, MovementPriority::MOVEMENT_NORMAL);
     bool const moveAlive = chasing || bot->isMoving() ||
@@ -1723,7 +1743,9 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoHopDoneEscalation(
                  "-> final-approach MoveTo",
                  bot->GetName(), engageDist, next->name, engageRange,
                  appr.finalApproachWatch.stuckTicks, DC_DONE_NOT_ENGAGED_LIMIT);
-        bool const pushing = DcMoveTo(next->mapId, bossX, bossY, bossZ,
+        G3D::Vector3 const bossPoint(bossX, bossY, bossZ);
+        G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, bossPoint).value_or(bossPoint);
+        bool const pushing = DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                                     /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                                     /*exact_waypoint*/ false, MovementPriority::MOVEMENT_NORMAL);
         SetPhase(context, "pursuing");
@@ -1820,8 +1842,9 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     // arrives at the point's own height, go there exactly (still a generated path,
     // DoMovePoint); otherwise leave the z-search in charge, since an exact move with
     // no route arriving is the straight-line-through-a-floor case.
+    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, hop.point).value_or(hop.point);
     bool const exactFloor =
-        DcEngageGeometry::IsPointLevelReachable(bot, hop.point.x, hop.point.y, hop.point.z);
+        DcEngageGeometry::IsPointLevelReachable(bot, destination.x, destination.y, destination.z);
     // DcMoveTo cancels any stale straight spline so it can't shadow the pathed re-entry.
     // A standing bot has no move in flight, so stock's last-move guards on this
     // point protect nothing: re-issuing our own point is refused as a duplicate
@@ -1830,7 +1853,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     if (!bot->isMoving())
         DcMovement::ReleaseMoveLock(bot);
     bool const rejoining =
-        DcMoveTo(next->mapId, hop.point.x, hop.point.y, hop.point.z,
+        DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                  /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                  exactFloor, MovementPriority::MOVEMENT_NORMAL);
     float const dz = bot->GetPositionZ() - hop.point.z;
@@ -1838,8 +1861,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     LOG_DEBUG("playerbots.dungeonclear",
               "[DC:{}] off-line {:.1f}yd (dz {:.1f}, gap {:.1f}) -> rejoining route via "
               "generated path to ({:.1f},{:.1f},{:.1f}) (seg {} pt {}, moved={}, exact={})",
-              bot->GetName(), st.routeDeviation, dz, gap, hop.point.x, hop.point.y,
-              hop.point.z, follower.segmentIdx, follower.pointIdx, rejoining, exactFloor);
+              bot->GetName(), st.routeDeviation, dz, gap, destination.x, destination.y,
+              destination.z, follower.segmentIdx, follower.pointIdx, rejoining, exactFloor);
     SetPhase(context, "moving");
 
     DungeonClearMath::RejoinProgressVerdict const pv =
@@ -2008,16 +2031,22 @@ bool DungeonClearAdvanceAction::TryChunkedRejoin(AdvanceState& st)
     Movement::PointsArray pts;
     pts.push_back(G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()));
     float travelled = 0.0f;
+    bool const stopAtPool = ApproachingPoolCheckpoint(bot, context, *next);
+    bool atLimit = false;
     for (PathSegment const& seg : back.segments)
     {
         for (G3D::Vector3 const& p : seg.polyline)
         {
-            travelled += (p - pts.back()).magnitude();
-            pts.push_back(p);
-            if (windowYards > 0.0f && travelled >= windowYards)
+            auto const crossing = stopAtPool
+                ? DcZulFarrakPoolPull::CheckpointCrossing(pts.back(), p) : std::nullopt;
+            G3D::Vector3 const& destination = crossing ? *crossing : p;
+            travelled += (destination - pts.back()).magnitude();
+            pts.push_back(destination);
+            atLimit = crossing.has_value() || (windowYards > 0.0f && travelled >= windowYards);
+            if (atLimit)
                 break;
         }
-        if (windowYards > 0.0f && travelled >= windowYards)
+        if (atLimit)
             break;
     }
     if (pts.size() < 2 || !DcMovement::SplinePath(botAI, pts))
@@ -2048,6 +2077,14 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoIssueSplineWindow(A
     // priority arbitration only). The window (>=2 points, window[0] the live
     // position) was produced in FillHopObs.
     Movement::PointsArray points(st.splineWindow.begin(), st.splineWindow.end());
+    if (ApproachingPoolCheckpoint(bot, context, *st.next))
+        for (size_t i = 1; i < points.size(); ++i)
+            if (auto const crossing = DcZulFarrakPoolPull::CheckpointCrossing(points[i - 1], points[i]))
+            {
+                points[i] = *crossing;
+                points.resize(i + 1);
+                break;
+            }
     if (DcMovement::SplinePath(botAI, points))
     {
         // Launching a spline is an issue, not an arrival — the wall-clip and
@@ -2075,13 +2112,14 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoMoveToFallback(Adva
     DungeonFollowerState& follower = *st.follower;
     DungeonPathFollower::Hop const& hop = st.hop;
     uint32& stuck = appr.stuckCount;
+    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, hop.point).value_or(hop.point);
 
     LOG_DEBUG("playerbots.dungeonclear",
               "[DC:{}] spline window <2 pts -> per-point MoveTo fallback to "
               "({:.1f},{:.1f},{:.1f}) (seg {} pt {})",
-              bot->GetName(), hop.point.x, hop.point.y, hop.point.z,
+              bot->GetName(), destination.x, destination.y, destination.z,
               follower.segmentIdx, follower.pointIdx);
-    bool const moved = DcMoveTo(next->mapId, hop.point.x, hop.point.y, hop.point.z,
+    bool const moved = DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                               /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                               /*exact_waypoint*/ false, MovementPriority::MOVEMENT_NORMAL);
     if (!moved)
@@ -2174,6 +2212,9 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
         SetPhase(context, "");
         return true;
     }
+
+    if (TryZfPoolCheckpoint(botAI, bot, context))
+        return true;
 
     // Breadcrumb trail + camp upkeep (seed when unset, trail it forward while
     // scouting). Body lives in DcPullPlanner::MaintainScoutCamp so every rung that
