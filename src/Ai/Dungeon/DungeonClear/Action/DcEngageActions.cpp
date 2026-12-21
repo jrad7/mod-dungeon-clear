@@ -2241,8 +2241,9 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
     // An ENGAGE step (KillCreature with .engage) drives the engage pipeline so the
     // tank actively seeks out and fights the named creature — possibly far from the
     // anchor (down ZulFarrak's stairs to the temple bosses) — instead of merely
-    // gating on its death while held. Take the tick only if a reachable live
-    // target can be engaged; otherwise let Drive wait or advance the kill gate.
+    // gating on its death while held. While a target lives, yield to lower
+    // priority actions if we can't engage it. Calling Drive would charge that
+    // wait against both the step timeout and the no-progress watchdog.
     if (ev)
     {
         auto& prog =
@@ -2315,9 +2316,10 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
                     // leaves our own approach move intact (unlike StopBot(Hold)).
                     DcMovement::ResolveEscortConflict(bot);
                     SetPhase(context, "objective");
-                    if (EngageDirect(target))
-                        return true;
+                    return EngageDirect(target);
                 }
+                if (DungeonEventExecutor::FindKillTarget(bot, step))
+                    return false;
             }
             // ClearRadius: a point-anchored room pre-clear. Engage the nearest
             // reachable hostile inside the centre's radius/floor band (any entry);
@@ -2590,8 +2592,8 @@ bool DcRunEventAction::Execute(Event /*event*/)
     // the gate is even evaluated, a conditional event has nothing to navigate the
     // bot to the spot: without this it holds in place, the gate never satisfies,
     // and the step times out to Blocked. Mirror the anchored walk-in
-    // (DcObjectiveArriveAction): take the tick on a successful engage; otherwise
-    // Drive's gate waits for live targets or advances the step once none remain.
+    // (DcObjectiveArriveAction): only fall through to Drive once no live
+    // KillCreature target remains, even if none is reachable.
     {
         uint32 const idx = (prog.eventId == ev->id) ? prog.stepIndex : 0;
         if (idx < ev->steps.size())
@@ -2617,9 +2619,10 @@ bool DcRunEventAction::Execute(Event /*event*/)
                 {
                     DcMovement::ResolveEscortConflict(bot);
                     SetPhase(context, "event");
-                    if (EngageDirect(target))
-                        return true;
+                    return EngageDirect(target);
                 }
+                if (DungeonEventExecutor::FindKillTarget(bot, step))
+                    return false;
             }
         }
     }
