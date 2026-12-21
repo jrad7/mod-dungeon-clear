@@ -12,6 +12,7 @@
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
 
 // --- Razorfen Downs (map 129) — the GONG, CONDITIONAL + REPEATABLE --------
 // The first thing a party does in RFD: ring the gong (GO 148917) by the
@@ -128,7 +129,7 @@ namespace
     // loaded out to there (it rang the gong that summoned him).
     constexpr float RFD_TUTENKASH_SCAN = 100.0f;
 
-    bool RfdGong(Player* bot, AiObjectContext* /*context*/)
+    bool RfdGong(Player* bot, AiObjectContext* context)
     {
         // Done for good once Tuten'kash is up (the 3rd ring summoned him — let
         // the boss flow take him) or already killed (his encounter bit is set).
@@ -153,7 +154,8 @@ namespace
         if (!bot->IsWithinDist(gong, RFD_GONG_RING_RANGE))
             return false;
 
-        return true;
+        // A selectable gong can summon the next wave before the party has recovered.
+        return DcTickMemoAccess::BetweenPullsReady(bot, context, /*requireNoLoot*/ true);
     }
 
     // --- the approach gate (condition 11, repeatable) ---------------------
