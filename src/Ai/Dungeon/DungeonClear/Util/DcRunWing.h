@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "Define.h"
@@ -105,6 +106,13 @@ namespace DcRunWing
     // The wing to scope nav fences by: Resolve()'s token, "" off Explicit maps
     // (wing-tagged fence rows are then inactive).
     std::string FenceWing(Player* bot);
+
+    // The wing a run goes on into once its own wing is finished (a layout with
+    // continueToNextWing, a Fallback latch, no dungeon finder group, the terminal
+    // boss done or in `skipped`, a later wing unfinished — DcWingContinueDecision.h),
+    // else nullptr. Judged for the wing Resolve() gives `bot`; `skipped` is the run's skipped boss entries
+    // (nullptr when the run has none to count). Does not latch: the caller does.
+    DungeonWing const* NextWing(Player* bot, std::unordered_set<uint32> const* skipped);
 
     // The wing token this run is in on ANY isolated split map: Resolve() on an
     // Explicit map, the wing owning the run owner's first listed boss on a
