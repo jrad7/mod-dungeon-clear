@@ -10,6 +10,7 @@
 
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakTemple.h"
 #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
@@ -469,6 +470,36 @@ TEST(DungeonEventBuilderTest, ClearRadiusStep)
     EXPECT_TRUE(e.steps[0].engage);
 }
 
+TEST(DungeonEventZulFarrak, StaleProgressCannotProtectTheTempleAfterSkipOrReset)
+{
+    using DcZulFarrakTemple::ResolveStep;
+    auto const roster = BossRosterRegistry::Apply(209, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL), {});
+    auto const summit = std::find_if(roster.begin(), roster.end(), [](auto const& b) { return b.eventId == 1; });
+    auto const pool = std::find_if(roster.begin(), roster.end(), [](auto const& b) { return b.eventId == 2; });
+    ASSERT_NE(summit, roster.end());
+    ASSERT_NE(pool, roster.end());
+    auto progress = Prog(1, 2);
+    progress.instanceId = 37;
+    auto const* step = ResolveStep(progress, 37, &*summit);
+    ASSERT_NE(step, nullptr);
+    EXPECT_EQ(step->kind, EventStepKind::MoveTo);
+    EXPECT_EQ(ResolveStep(progress, 37, nullptr), nullptr);
+    EXPECT_EQ(ResolveStep(progress, 37, &*pool), nullptr);
+    EXPECT_EQ(ResolveStep(progress, 38, &*summit), nullptr);
+    progress.stepIndex = 100;
+    EXPECT_EQ(ResolveStep(progress, 37, &*summit), nullptr);
+}
+
+TEST(DungeonEventZulFarrak, CrewCannotSpendThePlayersRemainingDamage)
+{
+    using DcZulFarrakTemple::LimitNpcDamage;
+    EXPECT_EQ(LimitNpcDamage(300, 120, 150), 120u);
+    EXPECT_EQ(LimitNpcDamage(300, 320, 150), 150u);
+    EXPECT_EQ(LimitNpcDamage(150, 20, 150), 0u);
+    EXPECT_EQ(LimitNpcDamage(150, 150, 0), 149u); // still waiting for a direct player hit
+    EXPECT_EQ(LimitNpcDamage(120, 150, 150), 150u); // too late to preserve credit
+}
+
 // ZulFarrak temple (Executioner / Bly's Band) event: a PERSISTENT anchored step
 // list that runs the whole pyramid set-piece — kill the executioner, crack a cage
 // (UseGO), survive the waves (wait for Sezz'ziz), descend to kill the temple
@@ -492,10 +523,10 @@ TEST(DungeonEventRegistryTest, ZulFarrakTempleEventShape)
 
     // 2. GARRISON the ramp head (MoveTo with a monotonic instance-phase gate):
     //    hold there — re-moving if combat displaced the tank — until DATA_PYRAMID
-    //    (0) reaches WAVE_3 (7).
+    //    (0) reaches PRE_WAVE_3 (6), when the bosses spawn.
     EXPECT_EQ(e->steps[2].kind, EventStepKind::MoveTo);
     EXPECT_EQ(e->steps[2].instanceDataId, 0);   // DATA_PYRAMID
-    EXPECT_EQ(e->steps[2].instanceDataMin, 7u);  // PYRAMID_WAVE_3
+    EXPECT_EQ(e->steps[2].instanceDataMin, 6u);  // PYRAMID_PRE_WAVE_3
 
     // 3. descend and kill the two temple bosses (engage-driven).
     EXPECT_EQ(e->steps[3].kind, EventStepKind::KillCreature);
@@ -544,10 +575,14 @@ TEST(DungeonEventRegistryTest, ZulFarrakGahzrillaEventShape)
     EXPECT_EQ(e->steps[0].kind, EventStepKind::UseGameObject);
     EXPECT_EQ(e->steps[0].goEntry, 141832u);
 
-    // 2. hold until the summoned boss has materialised.
+    // 2. The boss spawns immune and walks ashore. A combat fallback must
+    //    not engage it before the gate releases.
     EXPECT_EQ(e->steps[1].kind, EventStepKind::WaitForSpawn);
     EXPECT_EQ(e->steps[1].creatureEntry, 7273u);
     EXPECT_TRUE(e->steps[1].wantAlive);
+    EXPECT_TRUE(e->steps[1].waitAttackable);
+    EXPECT_GT(e->steps[1].timeoutMs, 0u);
+    EXPECT_TRUE(e->steps[2].engageOnlyWhenActive);
 
     // 3. engage and kill it (the pool boss does not auto-aggro).
     EXPECT_EQ(e->steps[2].kind, EventStepKind::KillCreature);
@@ -1848,6 +1883,7 @@ TEST(EventBuilderAnyOfTest, OrSpawnOfAppliesToWaitForSpawnToo)
                                 .WaitForSpawn(100)
                                 .OrSpawnOf({200})
                                 .Build();
+    EXPECT_FALSE(ev.steps[0].waitAttackable);
     EXPECT_EQ(EventStepGateEntries(ev.steps[0]), (std::vector<uint32>{100, 200}));
 }
 

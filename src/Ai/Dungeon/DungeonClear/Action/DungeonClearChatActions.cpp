@@ -784,14 +784,12 @@ bool DcBossesAction::Execute(Event event)
 
     for (DungeonBossInfo const& info : panelRows)
     {
-        // Travel objectives (BossRosterRegistry) are not creatures and carry no
-        // kill-bit — their completion is the cleared-anchor latch. Report them
-        // as a labelled line so the panel shows the event waypoint and whether
-        // the tank has reached it.
+        // An event objective may already have kill credit before the next
+        // out-of-combat tick can latch its arrival.
         if (info.kind == DungeonAnchorKind::Objective)
         {
             std::string const objStatus =
-                cleared.count(info.entry) ? "dead"
+                cleared.count(info.entry) || info.DoneByMask(completedMask) ? "dead"
                 : skipped.count(info.entry) ? "skipped"
                                             : "alive";
             std::string const objName = "Objective: " + info.name;
@@ -1164,17 +1162,17 @@ bool DcGoAction::Execute(Event event)
         return false;
     }
 
+    InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
+    uint32 const completedMask = inst ? inst->GetCompletedEncounterMask() : 0u;
     if (matched->kind == DungeonAnchorKind::Objective &&
-        AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors).count(matched->entry))
+        (matched->DoneByMask(completedMask) ||
+         AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors).count(matched->entry)))
     {
         DcRefuse(botAI, bot, "Objective " + matched->name + " is already done.");
         return false;
     }
 
-    InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
-    uint32 const completedMask = inst ? inst->GetCompletedEncounterMask() : 0u;
-    if (matched->kind == DungeonAnchorKind::Boss &&
-        matched->encounterIndex < 32 && (completedMask & (1u << matched->encounterIndex)))
+    if (matched->kind == DungeonAnchorKind::Boss && matched->DoneByMask(completedMask))
     {
         DcRefuse(botAI, bot, "Boss " + matched->name + " is already dead (encounter complete).");
         return false;

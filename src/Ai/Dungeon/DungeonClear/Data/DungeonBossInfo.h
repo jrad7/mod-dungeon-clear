@@ -131,6 +131,20 @@ struct DungeonBossInfo
     // stands at another. DungeonBossesValue resolves the live one per instance
     // (ResolveLiveSpawn). Empty for the ordinary single-spawn boss.
     std::vector<DcSpawnPoint> spawns;
+
+    // Objectives normally finish on arrival. A scripted boss kill can also
+    // finish one before the next event tick (or before a party re-enters).
+    // Never infer this mask from an objective's ordering index.
+    uint32 objectiveKillMask{0};
+    // Summoned objective bosses have no entry in the static spawn store.
+    uint32 summonedBossEntry{0};
+
+    bool DoneByMask(uint32 completedMask) const
+    {
+        if (kind == DungeonAnchorKind::Objective)
+            return (completedMask & objectiveKillMask) != 0;
+        return encounterIndex < 32 && (completedMask & (1u << encounterIndex)) != 0;
+    }
 };
 
 // Pick, among a boss's spawn points, the one the LIVE creature stands at —

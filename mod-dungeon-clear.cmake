@@ -129,6 +129,7 @@ if (BUILD_TESTING)
             "${MOD_PATH}/t/TestStratTrapAlley.cpp"
             "${MOD_PATH}/t/TestClassicRaids.cpp"
             "${MOD_PATH}/t/TestDungeonEvent.cpp"
+            "${MOD_PATH}/t/TestZulFarrakRamp.cpp"
             "${MOD_PATH}/t/TestNavGeometry.cpp"
             "${MOD_PATH}/t/TestSplineWindow.cpp"
             "${MOD_PATH}/t/TestMechanarElevatorProbe.cpp"
