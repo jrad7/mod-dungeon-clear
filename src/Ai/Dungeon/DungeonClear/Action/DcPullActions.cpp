@@ -557,10 +557,12 @@ namespace
             (pull.phase != DcPullPhase::Forming && pull.phase != DcPullPhase::Advancing))
             return "camp released";
         bool const parking = pull.phase == DcPullPhase::Forming;
-        if (OpeningTimedOut(now, pull.zfPoolOpeningSince, pull.phaseSince, parking ? ParkMs : TagMs))
+        if (OpeningTimedOut(now, *pull.zfPoolOpeningSince, pull.phaseSince, parking ? ParkMs : TagMs))
             return parking ? "party did not reach camp" : "tag timed out";
         if (PoolFollowerInCombat(tank))
             return "follower in combat";
+        if (DcPartyState::HasDeadSameMapMember(tank))
+            return "party member dead";
         if (PoolPatrolInLane(tank, pull.camp, 8.0f))
             return "patrol returned to camp lane";
         return nullptr;
@@ -833,7 +835,7 @@ bool DcActionShared::TryZfPoolCheckpoint(PlayerbotAI* botAI, Player* bot, AiObje
 
     // While waiting, do not publish the camp or make followers passive. The
     // ordinary patrol and walk-in pulls are free to resume after this budget.
-    if (OpeningTimedOut(now, pull.zfPoolOpeningSince, pull.zfPoolOpeningSince, WaitMs) ||
+    if (OpeningTimedOut(now, *pull.zfPoolOpeningSince, *pull.zfPoolOpeningSince, WaitMs) ||
         PoolFollowerInCombat(bot))
     {
         pull.zfPoolOpeningFinished = true;
@@ -1377,9 +1379,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     ? ScriptedPullTravelBudgetMs(bot->GetExactDist(&camp))
                     : DC_PULL_PARTY_SET_TIMEOUT_MS;
 
-            bool const partySet =
-                (!poolOpening || !DcPartyState::HasDeadSameMapMember(bot)) &&
-                DcPullPlanner::IsPartySetAtCamp(bot, camp, DC_PULL_SET_RADIUS);
+            bool const partySet = DcPullPlanner::IsPartySetAtCamp(bot, camp, DC_PULL_SET_RADIUS);
             // A pool park timeout already aborted above; only ordinary pulls
             // may proceed if this dwell expires before the party is set.
             bool const formingTimedOut = !poolOpening && (now - since) > setTimeoutMs;

@@ -463,7 +463,7 @@ struct DcPullContext
     }
 
     // Ordinary phase changes do not restart the checkpoint after a tag or fallback.
-    uint32 zfPoolOpeningSince = 0;
+    std::optional<uint32> zfPoolOpeningSince; // getMSTime() can wrap to zero
     bool zfPoolOpeningFinished = false;
 
     bool CanOpenZfPool() const

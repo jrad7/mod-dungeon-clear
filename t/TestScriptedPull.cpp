@@ -256,7 +256,7 @@ TEST(DcScriptedPullTest, VelrathaPhaseDeadlinesNeverExtendTheOpening)
 TEST(DcScriptedPullTest, VelrathaHandsBackTheChosenModeEvenDuringCombat)
 {
     DcPullContext pull;
-    pull.zfPoolOpeningSince = 123;
+    pull.zfPoolOpeningSince = 0u; // the checkpoint can open on the tick getMSTime() wraps
     for (uint32 setting : {0u, 1u, 2u})
     {
         pull.scriptedForced = true;
