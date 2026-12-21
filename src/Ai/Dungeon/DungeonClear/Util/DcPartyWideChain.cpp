@@ -191,7 +191,7 @@ namespace
     {
         bool const verify = step.partyJumpLandingMaxZ.has_value();
         float const radius = step.radius > 0.0f ? step.radius : DC_CHAIN_MOVE_RADIUS;
-        if (verify ? OnVerifiedLanding(bot, step) : Within(bot, step.x, step.y, step.z, radius))
+        if (!verify && Within(bot, step.x, step.y, step.z, radius))
             return DcPartyWideChain::StepOutcome::Done;
         // Reissuing in flight restarts the arc. On a verified jump also wait
         // for a fall to finish before deciding whether a retry is possible.
@@ -312,8 +312,14 @@ DcPartyWideChain::StepOutcome DcPartyWideChain::DriveStep(Player* bot, Playerbot
     if (!bot || !botAI)
         return StepOutcome::Stalled;
     uint32 const now = getMSTime();
-    if (ev.VerifiedPartyJump() && step.timeoutMs && now - st.stepStartMs >= step.timeoutMs)
-        return StepOutcome::Stalled;
+    if (ev.VerifiedPartyJump())
+    {
+        bool const landed = step.partyJumpLandingMaxZ && OnVerifiedLanding(bot, step);
+        StepOutcome const outcome =
+            CheckVerifiedStep(st, step, now, DungeonEventExecutor::EventStaleGapMs(), landed);
+        if (outcome != StepOutcome::Running)
+            return outcome;
+    }
     if (HandleFall(bot, ev, st, st.stepIndex, now))
         return StepOutcome::Fell;
     switch (step.kind)
@@ -488,9 +494,8 @@ bool DcPartyWideChain::AllFollowersLanded(Player* leader, EventStep const& landi
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member != leader && member->IsAlive() && GET_PLAYERBOT_AI(member) &&
-            (!member->IsInWorld() || member->GetMap() != leader->GetMap() ||
-             !OnVerifiedLanding(member, landing)))
+        if (member && member != leader && member->IsInWorld() && member->GetMap() == leader->GetMap() &&
+            member->IsAlive() && GET_PLAYERBOT_AI(member) && !OnVerifiedLanding(member, landing))
             return false;
     }
     return true;

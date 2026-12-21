@@ -81,7 +81,10 @@ namespace
     // Past it the relocation fires and DropCombatLeftBehind cleans up, which is a
     // better outcome than either stalling or teleporting instantly.
     constexpr uint32 DC_RELOCATION_COMBAT_HOLD_MS = 60000;
+}
 
+uint32 DungeonEventExecutor::EventStaleGapMs()
+{
     // Gap after which a Drive call reads as a FRESH activation rather than a
     // tick-to-tick continuation.
     //
@@ -100,12 +103,13 @@ namespace
     // So derive the threshold from the same config the throttle uses, and give it
     // 2x headroom: a gap only means "lapsed" if it is longer than any tick stock
     // playerbots can legitimately hand us.
-    uint32 EventStaleGapMs()
-    {
-        uint32 const slowestTick = std::max<uint32>(DC_PB_CONFIG(PassiveDelay, passiveDelay),
-                                                    DC_PB_CONFIG(ReactDelay, reactDelay) * 30u);
-        return std::max<uint32>(DC_EVENT_STALE_FLOOR_MS, slowestTick * 2u);
-    }
+    uint32 const slowestTick = std::max<uint32>(DC_PB_CONFIG(PassiveDelay, passiveDelay),
+                                                DC_PB_CONFIG(ReactDelay, reactDelay) * 30u);
+    return std::max<uint32>(DC_EVENT_STALE_FLOOR_MS, slowestTick * 2u);
+}
+
+namespace
+{
     // How far out WaitForSpawn / KillCreature scan for the named creature.
     constexpr float DC_EVENT_CREATURE_SCAN = 250.0f;
 
