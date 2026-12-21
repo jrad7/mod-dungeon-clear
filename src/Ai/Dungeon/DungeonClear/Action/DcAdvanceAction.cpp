@@ -78,13 +78,14 @@ namespace
         return pull.CanOpenZfPool();
     }
 
-    std::optional<G3D::Vector3> PoolCheckpointBefore(Player* bot, AiObjectContext* context,
-                                                     DungeonBossInfo const& next, G3D::Vector3 const& to)
+    // A single move toward `to`, stopped at the pool checkpoint if it would cross it.
+    G3D::Vector3 PoolSafeDestination(Player* bot, AiObjectContext* context,
+                                     DungeonBossInfo const& next, G3D::Vector3 const& to)
     {
         if (!ApproachingPoolCheckpoint(bot, context, next))
-            return std::nullopt;
+            return to;
         return DcZulFarrakPoolPull::CheckpointCrossing(
-            G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), to);
+            G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), to).value_or(to);
     }
 
     // MoveTo-returned-false counter. Raised from 2 to 8 because dedup
@@ -1178,8 +1179,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoPursue(AdvanceState
 
     // DcMoveTo drops any stale long-path escort glide (so it doesn't keep driving
     // the bot toward the spawn anchor) before steering at the live boss.
-    G3D::Vector3 const bossPoint(bossX, bossY, bossZ);
-    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, bossPoint).value_or(bossPoint);
+    G3D::Vector3 const destination = PoolSafeDestination(bot, context, *next, G3D::Vector3(bossX, bossY, bossZ));
     bool const chasing = DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                                 /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                                 /*exact_waypoint*/ false, MovementPriority::MOVEMENT_NORMAL);
@@ -1743,8 +1743,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoHopDoneEscalation(
                  "-> final-approach MoveTo",
                  bot->GetName(), engageDist, next->name, engageRange,
                  appr.finalApproachWatch.stuckTicks, DC_DONE_NOT_ENGAGED_LIMIT);
-        G3D::Vector3 const bossPoint(bossX, bossY, bossZ);
-        G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, bossPoint).value_or(bossPoint);
+        G3D::Vector3 const destination =
+            PoolSafeDestination(bot, context, *next, G3D::Vector3(bossX, bossY, bossZ));
         bool const pushing = DcMoveTo(next->mapId, destination.x, destination.y, destination.z,
                                     /*idle*/ false, /*react*/ false, /*normal_only*/ false,
                                     /*exact_waypoint*/ false, MovementPriority::MOVEMENT_NORMAL);
@@ -1842,7 +1842,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     // arrives at the point's own height, go there exactly (still a generated path,
     // DoMovePoint); otherwise leave the z-search in charge, since an exact move with
     // no route arriving is the straight-line-through-a-floor case.
-    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, hop.point).value_or(hop.point);
+    G3D::Vector3 const destination = PoolSafeDestination(bot, context, *next, hop.point);
     bool const exactFloor =
         DcEngageGeometry::IsPointLevelReachable(bot, destination.x, destination.y, destination.z);
     // DcMoveTo cancels any stale straight spline so it can't shadow the pathed re-entry.
@@ -2112,7 +2112,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoMoveToFallback(Adva
     DungeonFollowerState& follower = *st.follower;
     DungeonPathFollower::Hop const& hop = st.hop;
     uint32& stuck = appr.stuckCount;
-    G3D::Vector3 const destination = PoolCheckpointBefore(bot, context, *next, hop.point).value_or(hop.point);
+    G3D::Vector3 const destination = PoolSafeDestination(bot, context, *next, hop.point);
 
     LOG_DEBUG("playerbots.dungeonclear",
               "[DC:{}] spline window <2 pts -> per-point MoveTo fallback to "

@@ -23,7 +23,8 @@ namespace DcZulFarrakTemple
     constexpr uint32 EscapeFaction = 188;
 
     EventStep const* ResolveStep(DungeonEventProgress const& progress, uint32 instanceId, DungeonBossInfo const* next);
-    EventStep const* ActiveStep(Player* owner);
+    // The run owner's Temple step, while the owner shares the member's map and party.
+    EventStep const* PartyStep(Player* member);
     void ReleaseWeegli(Player* bot);
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage);
 

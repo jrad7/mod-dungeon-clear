@@ -331,12 +331,7 @@ namespace
         if (!script || !IsHoldingPhase(script->GetData(PyramidDataId)))
             return false;
 
-        Player* owner = DcLeaderSignal::FindRunOwner(bot);
-        if (!owner || !owner->IsInWorld() || owner->GetMap() != bot->GetMap() ||
-            owner->GetGroup() != bot->GetGroup())
-            return false;
-
-        EventStep const* step = DcZulFarrakTemple::ActiveStep(owner);
+        EventStep const* step = DcZulFarrakTemple::PartyStep(bot);
         return step && step->kind == EventStepKind::MoveTo && step->instanceDataId == PyramidDataId &&
                step->instanceDataMin == ReleasePhase;
     }

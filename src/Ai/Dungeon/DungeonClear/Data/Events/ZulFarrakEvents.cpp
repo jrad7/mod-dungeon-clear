@@ -162,11 +162,7 @@ namespace
         if (!bot || !bot->IsInWorld() || bot->GetMap() != weegli->GetMap() || bot->IsCharmed())
             return false;
         PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-        if (!ai || ai->GetMaster() == bot)
-            return false;
-        Player* owner = DcLeaderSignal::FindRunOwner(bot);
-        return owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsInSameRaidWith(bot) &&
-               DcZulFarrakTemple::ActiveStep(owner);
+        return ai && ai->GetMaster() != bot && DcZulFarrakTemple::PartyStep(bot);
     }
 
     bool IsEscaping(Unit* weegli)
@@ -204,8 +200,12 @@ namespace
     }
 }
 
-EventStep const* DcZulFarrakTemple::ActiveStep(Player* owner)
+EventStep const* DcZulFarrakTemple::PartyStep(Player* member)
 {
+    // The tank owns the event even if a surviving follower finishes it.
+    Player* owner = DcLeaderSignal::FindRunOwner(member);
+    if (!owner || !owner->IsInWorld() || owner->GetMap() != member->GetMap() || !owner->IsInSameRaidWith(member))
+        return nullptr;
     PlayerbotAI* ai = GET_PLAYERBOT_AI(owner);
     if (!ai)
         return nullptr;
@@ -284,12 +284,7 @@ void DcZulFarrakTemple::OnDamage(Unit* attacker, Unit* victim, uint32& damage)
     for (auto const& ref : boss->GetMap()->GetPlayers())
     {
         Player* member = ref.GetSource();
-        if (!member || !member->IsAlive() || !member->IsInWorld() || !GET_PLAYERBOT_AI(member))
-            continue;
-        // The tank owns the event even if a surviving follower finishes it.
-        Player* owner = DcLeaderSignal::FindRunOwner(member);
-        if (owner && owner->IsInWorld() && owner->GetMap() == boss->GetMap() &&
-            owner->IsInSameRaidWith(member) && ActiveStep(owner))
+        if (member && member->IsAlive() && member->IsInWorld() && GET_PLAYERBOT_AI(member) && PartyStep(member))
         {
             damage = limited;
             return;
