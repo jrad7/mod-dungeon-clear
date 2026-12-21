@@ -40,6 +40,7 @@ struct DcChainState
     uint32 stepIndex{0};
     uint32 startedMs{0};      // 0 => released but not yet started / not released
     uint32 stepStartMs{0};
+    uint32 lastDriveMs{0};
     bool   done{false};
 
     // Active-step scratch: the RawPath cursor + watchdog, the Jump launch stamp.
@@ -55,6 +56,7 @@ struct DcChainState
     void BeginStep(uint32 now)
     {
         stepStartMs = now;
+        lastDriveMs = now;
         cursor = 0;
         watch.Reset();
         wedges = 0;
@@ -152,6 +154,21 @@ namespace DcPartyWideChain
         Stalled,   // wedged twice / off-leg — the caller decides (leader stalls
                    // the run, a follower hands itself to the straggler net)
     };
+
+    // A verified crossing owns its ticks before the event executor runs.
+    // Resume the same step after a lapse, and accept a landing even on a late tick.
+    inline StepOutcome CheckVerifiedStep(DcChainState& st, EventStep const& step, uint32 now,
+                                         uint32 staleGapMs, bool landed)
+    {
+        if (now - st.lastDriveMs > staleGapMs)
+            st.BeginStep(now);
+        st.lastDriveMs = now;
+        if (landed)
+            return StepOutcome::Done;
+        if (step.timeoutMs && now - st.stepStartMs >= step.timeoutMs)
+            return StepOutcome::Stalled;
+        return StepOutcome::Running;
+    }
 
     // IMPURE: drive ONE movement step (MoveTo / RawPath / Jump) of `ev` for
     // `bot` from its own position, using `st` for the cursor/watchdog scratch.
