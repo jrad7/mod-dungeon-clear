@@ -72,11 +72,21 @@ session, so it needs no group.)
 | `.dc pause` | `dc pause` / `dungeon clear pause` | Soft-stop in place; resume with the same command. |
 | `.dc skip` | `dc skip` | Skip the current objective if the tank is stalled. |
 | `.dc pull` | `dc pull` / `dungeon clear pull` | Cycle the pull mode. |
+| | `dc fast [on\|off]` | Fast mode for the current run, see below. |
 | `.dc status` | `dc status` | Print the current run status. |
 | `.dc bosses` | `dc bosses` | List the dungeon's bosses and kill state. |
 | `.dc go <boss>` | | Route directly to a named boss. |
 | `.dc config` | | Print the effective `DungeonClear.*` values for the current run, marking addon overrides and heroic defaults. |
 | `.dc spectate` | | Toggle the free-fly spectator camera. `.dc spectate follow [name]` rides a bot instead. |
+
+`dc fast` is for a group that out-gears the dungeon. It switches the pull mode
+to Leeroy and sets these per-run values: `LootMinQuality` 2, `PullPatrolWait` 0
+(matters only if `dc pull` switches to Dynamic), `SmartRestHealthPct` 30,
+`SmartRestDpsManaPct` 0 and `SmartRestHealerManaPct` 0 (these three matter only
+with `SmartRest` on). A value the player already set for the run (in the addon)
+is kept. `dc fast off` resets the values it set and the pull mode; a value or
+pull mode the player changed meanwhile stays. The end of the run resets them
+too. The tank answers in the addon and with a system message to the player.
 
 There is also `.dc test`, a GM-only automated test harness — see
 [Automated test runs](#automated-test-runs), below.

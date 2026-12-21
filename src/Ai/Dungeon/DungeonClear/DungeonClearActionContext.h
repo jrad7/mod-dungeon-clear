@@ -65,6 +65,7 @@ public:
         creators["dc skip"] = &DungeonClearActionContext::dc_skip;
         creators["dc pause"] = &DungeonClearActionContext::dc_pause;
         creators["dc pull"] = &DungeonClearActionContext::dc_pull;
+        creators["dc fast"] = &DungeonClearActionContext::dc_fast;
         creators["dc status"] = &DungeonClearActionContext::dc_status;
         creators["dc bosses"] = &DungeonClearActionContext::dc_bosses;
         creators["dc wing"] = &DungeonClearActionContext::dc_wing;
@@ -136,6 +137,7 @@ private:
     static Action* dc_skip(PlayerbotAI* ai) { return new DcSkipAction(ai); }
     static Action* dc_pause(PlayerbotAI* ai) { return new DcPauseAction(ai); }
     static Action* dc_pull(PlayerbotAI* ai) { return new DcPullAction(ai); }
+    static Action* dc_fast(PlayerbotAI* ai) { return new DcFastAction(ai); }
     static Action* dc_status(PlayerbotAI* ai) { return new DcStatusAction(ai); }
     static Action* dc_bosses(PlayerbotAI* ai) { return new DcBossesAction(ai); }
     static Action* dc_wing(PlayerbotAI* ai) { return new DcWingAction(ai); }
