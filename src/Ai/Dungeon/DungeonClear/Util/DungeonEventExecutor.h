@@ -186,6 +186,10 @@ public:
     static Creature* FindKillTarget(Player* bot, EventStep const& step,
                                     bool requireReachable = false);
 
+    // PURE: whether a Wait step is over after `elapsedMs`. `instanceData` is the
+    // live GetData() value of the step's instance-data gate, if it has one.
+    static bool WaitStepDone(EventStep const& step, uint32 elapsedMs, uint32 instanceData);
+
     // True once the leader has fallen onto a DropInHole step's deep-floor landing
     // (settled at/below landing Z and no longer falling). Shared by RunStep's gate
     // and the action's DriveDropInHole so the "still dropping vs. landed" decision

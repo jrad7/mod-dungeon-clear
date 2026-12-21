@@ -962,7 +962,11 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
 
         case EventStepKind::Wait:
         {
-            return (getMSTimeDiff(prog.stepStartMs, nowMs) >= step.durationMs)
+            uint32 data = 0;
+            if (step.instanceDataId >= 0)
+                if (InstanceScript* inst = DcTargeting::GetInstanceScript(bot))
+                    data = inst->GetData(static_cast<uint32>(step.instanceDataId));
+            return WaitStepDone(step, getMSTimeDiff(prog.stepStartMs, nowMs), data)
                        ? StepResult::Done
                        : StepResult::Running;
         }
@@ -1482,6 +1486,12 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
                      bot->GetName(), static_cast<uint32>(step.kind));
             return StepResult::Blocked;
     }
+}
+
+bool DungeonEventExecutor::WaitStepDone(EventStep const& step, uint32 elapsedMs, uint32 instanceData)
+{
+    return elapsedMs >= step.durationMs ||
+           (step.instanceDataId >= 0 && instanceData >= step.instanceDataMin);
 }
 
 EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonEventProgress& prog,

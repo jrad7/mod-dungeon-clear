@@ -92,6 +92,12 @@ namespace
     // (Mirrors enums ZFPyramidData::DATA_PYRAMID / ZFPyramidPhases in zulfarrak.h.)
     constexpr uint32 ZF_DATA_PYRAMID = 0;
     constexpr uint32 ZF_PHASE_WAVE_3 = 7;
+    // PYRAMID_MOVED_DOWNSTAIRS: Bly or Weegli reached the gathering spot after
+    // the last wave. Bly offers his gossip only from here on.
+    constexpr uint32 ZF_PHASE_CREW_GATHERED = 9;
+    // The crew normally reaches the gathering spot within seconds of the last
+    // wave dying. Don't hold the party longer when it can't.
+    constexpr uint32 ZF_CREW_GATHER_WAIT_MS = 15000;
     // Lead time between gossiping Weegli (door) and Bly (fight) — enough that
     // Bly's faction-flip of the crew can't catch Weegli mid-walk (live-verified).
     constexpr uint32 ZF_WEEGLI_LEAD_MS = 10000;  // 10 s
@@ -180,7 +186,14 @@ void RegisterZulFarrakEvents(std::vector<DungeonEvent>& out)
                       // 3. Descend and help the crew kill the temple bosses.
                       .KillCreatureEngage(ZF_NEKRUM, /*count*/ 1, /*searchRadius*/ 250.0f)
                       .KillCreatureEngage(ZF_SEZZIZ, /*count*/ 1, /*searchRadius*/ 250.0f)
-                      // 4. Goblin FIRST — opens the door — then a short dwell so
+                      // 4. Let the crew gather first. Weegli's door option is
+                      //    offered as soon as the last wave dies, but once his
+                      //    door run starts only Bly's own arrival can advance the
+                      //    phase that unlocks Bly's gossip. A fight that pulls Bly
+                      //    off his walk would leave him without it.
+                      .WaitForInstanceData(ZF_DATA_PYRAMID, ZF_PHASE_CREW_GATHERED,
+                                           ZF_CREW_GATHER_WAIT_MS)
+                      //    Goblin FIRST — opens the door — then a short dwell so
                       //    Bly's later faction-flip can't catch Weegli mid-walk.
                       //    WaitTargetStill: the crew's gossip is offered while they
                       //    are still walking DOWN to the temple floor — wait until
