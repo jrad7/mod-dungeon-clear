@@ -26,11 +26,9 @@
 //
 // Navigation is done by Tuten'kash's BOSS anchor, which sits ON the gong
 // (BossRosterRegistry): the tank travels to the gong exactly as it would to any
-// boss — the long-range pathfinder, the dynamic-pull camps and the combat
-// handling all drive it, which a bespoke event move cannot (an event-driven
-// long haul fights the pull camp and never resets it — the live failure that
-// sank the earlier LongMoveTo). The event therefore needs NO movement of its
-// own; it only rings.
+// boss — the long-range pathfinder, dynamic-pull camps and combat take care
+// of the long approach. The event takes over near the gong to clear the room
+// and ring it.
 //
 // The gong is rung in place. Condition 4 gates the ring on the tank being AT
 // the gong (within range), the gong being selectable, and Tuten'kash absent —
@@ -71,6 +69,8 @@ namespace
 {
     bool RfdGong(Player* bot, AiObjectContext* context);
     bool RfdApproach(Player* bot, AiObjectContext* context);
+
+    constexpr float RFD_GONG_X = 2552.44f, RFD_GONG_Y = 856.984f, RFD_GONG_Z = 51.495f;
 }
 
 void RegisterRazorfenDownsEvents(std::vector<DungeonEvent>& out)
@@ -79,6 +79,9 @@ void RegisterRazorfenDownsEvents(std::vector<DungeonEvent>& out)
                       .Conditional(&RfdGong)
                       .Repeatable()
                       .PanelBeforeBoss(/*Tuten'kash*/ 7355)
+                      // Dynamic pulls stand down here while the summon event is
+                      // pending. Clear nearby trash before it can join a wave.
+                      .ClearRadius(RFD_GONG_X, RFD_GONG_Y, RFD_GONG_Z, /*radius*/ 50.0f)
                       // searchRadius must cover condition 4's ring range (30yd)
                       // so a tank parked at the far edge still finds the gong and
                       // HopTos the last yards to Use() it.
@@ -211,7 +214,7 @@ void RegisterRazorfenDownsRoster(std::vector<BossRosterPatch>& t)
         p.mapId = 129;
         p.add = {
             MakeBoss(7355, 129, "Tuten'kash",
-                     /*on the gong*/ 2552.44f, 856.984f, 51.495f, /*completionFrom*/ 0),
+                     /*on the gong*/ RFD_GONG_X, RFD_GONG_Y, RFD_GONG_Z, /*completionFrom*/ 0),
         };
         t.push_back(std::move(p));
     }
