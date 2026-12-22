@@ -80,6 +80,13 @@ public:
         // to stock LootRollAction) when off. Last-registration-wins.
         creators["loot roll"] = &DungeonClearActionContext::better_loot_roll;
 
+        // Preserve stock selectors and check the resulting follower splines,
+        // including reach as an alternative to the guarded assist movement.
+        creators["move to loot"] = &DungeonClearActionContext::follower_move_to_loot;
+        creators["set behind"] = &DungeonClearActionContext::follower_set_behind;
+        creators["reach melee"] = &DungeonClearActionContext::follower_reach_melee;
+        creators["reach spell"] = &DungeonClearActionContext::follower_reach_spell;
+
         // Override mod-playerbots' "auto release" so dead bots stay dead instead
         // of releasing to the graveyard. Dungeon/raid maps only, gated by
         // DungeonClear.PreventBotRelease; inert (defers to stock) when that flag
@@ -89,6 +96,10 @@ public:
     }
 
 private:
+    static Action* follower_move_to_loot(PlayerbotAI* ai);
+    static Action* follower_set_behind(PlayerbotAI* ai);
+    static Action* follower_reach_melee(PlayerbotAI* ai);
+    static Action* follower_reach_spell(PlayerbotAI* ai);
     static Action* advance(PlayerbotAI* ai) { return new DungeonClearAdvanceAction(ai); }
     static Action* engage_trash(PlayerbotAI* ai) { return new DungeonClearEngageTrashAction(ai); }
     static Action* engage_boss(PlayerbotAI* ai) { return new DungeonClearEngageBossAction(ai); }
