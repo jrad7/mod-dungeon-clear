@@ -145,6 +145,17 @@ namespace
         EXPECT_TRUE(retained.empty());
     }
 
+    TEST(DcCorpseRunRecovery, EmptyPullTrailCannotReplaceTheRetainedRoute)
+    {
+        std::vector<int> retained;
+        std::vector<int> originalTrail{5, 11, 19};
+        PreservePullTrail(true, retained, &originalTrail);
+
+        std::vector<int> emptyTrail;
+        PreservePullTrail(true, retained, &emptyTrail);
+        EXPECT_EQ(retained, (std::vector<int>{5, 11, 19}));
+    }
+
     TEST(DcCorpseRunRecovery, ExplicitStopBeatsToggleAndDeadOwnerCancellationResumesDeathHandling)
     {
         EXPECT_EQ(DecideEnd(Phase::GhostWalk, false, false, false), EndAction::Wait);
