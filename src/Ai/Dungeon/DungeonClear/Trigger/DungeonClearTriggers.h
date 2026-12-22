@@ -235,7 +235,7 @@ public:
 // Rest-target triggers. Fire on every bot in an active DC run (tank AND
 // followers) while out of combat and below the run's chosen rest target
 // (DungeonClear.RestManaPct / RestHealthPct). They drive the stock playerbots
-// "drink" / "food" actions so bots top up to the group's target even when it is
+// "drink" / "eat" actions so bots top up to the group's target even when it is
 // above mod-playerbots' own stop thresholds; DungeonClearMultiplier caps the
 // other side so a target below the stock stop is honoured too. Inert when the
 // target is 0 (inherit the playerbots value).
@@ -502,8 +502,8 @@ private:
 // victim and the run wedges "in combat, nothing to hit". The non-combat objective
 // driver (DcObjectiveArriveAction's engage branch) cannot run then — combat owns
 // the engine — so this fires it from the combat side. Active only when: DC leader
-// on a live/unpaused run, in combat, an active KillCreature-ENGAGE objective step
-// (DungeonEventExecutor::ActiveEngageStep), AND a live creature of that step's
+// on a live/unpaused run, in combat, with a KillCreature-ENGAGE objective step
+// selected by DungeonEventExecutor::ObjectiveEngageStep, and a live creature of that step's
 // entry sits nearby, REACHABLE, but this bot canNOT see/detect it — the exact
 // stealthed-sapper deadlock signature. Drives DcObjectiveEngageCombatAction, which
 // walks the tank onto the assassin by ENTRY and Attacks it (breaking stealth on the

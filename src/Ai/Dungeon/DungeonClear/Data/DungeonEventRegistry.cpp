@@ -201,6 +201,12 @@ EventBuilder& EventBuilder::JumpSpeedZ(float speedZ)
     return *this;
 }
 
+EventBuilder& EventBuilder::VerifyPartyJumpBelow(float maxZ)
+{
+    _ev.steps.back().partyJumpLandingMaxZ = maxZ;
+    return *this;
+}
+
 EventBuilder& EventBuilder::RawPath(std::vector<G3D::Vector3> pts, float arriveRadius)
 {
     EventStep& s = Add(EventStepKind::RawPath);
@@ -420,6 +426,13 @@ EventBuilder& EventBuilder::KillCreatureEngage(uint32 creatureEntry, uint32 coun
     s.count = count;
     s.radius = searchRadius;
     s.engage = true;
+    return *this;
+}
+
+EventBuilder& EventBuilder::SummonsOnly()
+{
+    if (!_ev.steps.empty())
+        _ev.steps.back().summonsOnly = true;
     return *this;
 }
 

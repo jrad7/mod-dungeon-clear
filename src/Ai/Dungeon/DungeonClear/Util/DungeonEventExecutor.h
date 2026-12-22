@@ -16,6 +16,24 @@ class GossipMenu;
 class AiObjectContext;
 struct DungeonBossInfo;
 
+namespace DcEventCreatureSearch
+{
+    // Only an accepted candidate narrows the search. A nearer wrong-floor
+    // match must not hide the next creature, or count as defeated.
+    template <class Origin, class Candidate, class Eligible>
+    bool Consider(Origin const& origin, Candidate* candidate, EventStep const& step,
+                  float& range, Eligible const& eligible)
+    {
+        if (candidate->GetEntry() != step.creatureEntry || !candidate->IsAlive() ||
+            (step.summonsOnly && !candidate->IsSummon()) ||
+            !origin.IsWithinDist(candidate, range) || !origin.InSamePhase(candidate) ||
+            !eligible(candidate))
+            return false;
+        range = origin.GetDistance(candidate);
+        return true;
+    }
+}
+
 // Result of running ONE event step on a tick.
 enum class StepResult : uint8
 {
@@ -150,6 +168,9 @@ public:
     static EventDriveOutcome Advance(DungeonEvent const& ev, DungeonEventProgress& prog,
                                      StepResult result, uint32 nowMs, uint32 defaultTimeoutMs);
 
+    // Longest gap between drives that still counts as continuous activity.
+    static uint32 EventStaleGapMs();
+
     // IMPURE driver: (re)initialise progress for `ev`, run the active step
     // against the live bot/world, and Advance(). Returns the driver outcome.
     static EventDriveOutcome Drive(Player* bot, AiObjectContext* context,
@@ -159,6 +180,11 @@ public:
     // separated from Advance so the latter stays pure/testable.
     static StepResult RunStep(Player* bot, AiObjectContext* context,
                               EventStep const& step, DungeonEventProgress& prog, uint32 nowMs);
+
+    // The seek requires a complete on-level route. The kill gate does not:
+    // a living wave member is still alive even if its route is unusable.
+    static Creature* FindKillTarget(Player* bot, EventStep const& step,
+                                    bool requireReachable = false);
 
     // True once the leader has fallen onto a DropInHole step's deep-floor landing
     // (settled at/below landing Z and no longer falling). Shared by RunStep's gate
@@ -296,27 +322,10 @@ public:
     // asks: "has an event taken the party's movement away from the route?"
     static bool PullOwningEventHoldsTheApproach(Player* bot, AiObjectContext* context);
 
-    // If `context`'s current objective drives an event with a KillCreature ENGAGE
-    // step (KillCreatureEngage — .engage set), report true and fill `outEntry` /
-    // `outSearchRadius` with the creature entry to seek and the radius to seek it
-    // in. Pure lookup of the run's "next dungeon boss" + "event progress" values
-    // against the registry; no world state. Used by both the non-combat objective
-    // driver and the combat-side stealth-sapper rung so they seek the same target.
-    //
-    // `anyStep` controls WHICH step is consulted:
-    //   * false (default): only the ACTIVE step (the idx=(matching?stepIndex:0)
-    //     fallback used in DcObjectiveArriveAction — a stale/foreign progress
-    //     resolves to step 0). Returns false when the active step is a MoveTo/gate.
-    //   * true: the active step is preferred if it IS an engage step, else the
-    //     event is SCANNED for its first engage step. The combat-side stealth-
-    //     breaker passes true so it can arm during a leading MoveTo (step 0) — the
-    //     window where a stealthed sapper flags the party into combat BEFORE the
-    //     tank reaches the anchor and the non-combat driver advances to the engage
-    //     step. Without this the combat rung stands down for exactly that deadlock.
-    // Returns false (leaving the outs untouched) when the event has no engage step
-    // or there is no active objective event.
-    static bool ActiveEngageStep(AiObjectContext* context, uint32& outEntry,
-                                 float& outSearchRadius, bool anyStep = false);
+    // The combat-side stealth breaker prefers the active engage step, then
+    // falls back to the first step that permits early engagement so it can
+    // break a sapper's stealth even before the tank reaches the anchor.
+    static EventStep const* ObjectiveEngageStep(AiObjectContext* context);
 };
 
 #endif

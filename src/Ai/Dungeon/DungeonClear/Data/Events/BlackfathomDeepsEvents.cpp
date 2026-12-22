@@ -388,15 +388,12 @@ void RegisterBlackfathomDeepsEvents(std::vector<DungeonEvent>& out)
     // last wave's death. KillCreatureEngage rather than the passive gate: the
     // adds zone-aggro and run in, but one wedged at its spawn point 43yd away
     // would otherwise hang the gate; 90yd from the fires covers both spawn ends
-    // (+-43yd) with margin. NEVER re-click a lit fire (a second wave): the
-    // click is skipped once the script's TYPE_FIREn reads DONE, and the event
-    // is Persistent so a combat gap cannot rewind to it. The fire clicks search
-    // 100yd: the kill steps engage anything of the wave's entry within 90yd,
-    // and four STATIC Aku'mai Snapjaws stand 50-88yd south past the portal —
-    // chasing them parks the tank 80+yd from the next fire, which a 20yd search
-    // never found again (tp-20261021-232500-1: 3/5 runs stalled on fire 2).
-    // Each fire is its own entry, so the wide search cannot pick a wrong one,
-    // and the step walks the bot back to a fire found out of use range.
+    // (+-43yd) with margin. The script counts only summons: static snapjaws
+    // beyond the portal and crustaceans on the lower floor share wave entries
+    // but must neither hold a wave open nor become seek targets. NEVER re-click
+    // a lit fire (a second wave): the click is skipped once the script's
+    // TYPE_FIREn reads DONE, and the event is Persistent so a combat gap cannot
+    // rewind to it. The wide GO search lets the tank walk back after a chase.
     // Kelris-first is by roster order (bit 6 before key 7); if a human skipped
     // him, lighting fire 21118 pulls him too (5.8yd) — acceptable. A worldserver restart mid-event
     // leaves the door shut forever (_requiredDeaths is not saved; core
@@ -407,13 +404,13 @@ void RegisterBlackfathomDeepsEvents(std::vector<DungeonEvent>& out)
             .Persistent()
             .ClearRadius(BFD_FIRES_X, BFD_FIRES_Y, BFD_FIRES_Z, /*radius*/ 40.0f)
             .UseGO(BFD_GO_FIRE_1, /*search*/ BFD_FIRE_SEARCH).SkipIfInstanceData(BFD_TYPE_FIRE1, BFD_STATE_DONE)
-            .KillCreatureEngage(BFD_NPC_SNAPJAW, 1, /*search*/ 90.0f)
+            .KillCreatureEngage(BFD_NPC_SNAPJAW, 1, /*search*/ 90.0f).SummonsOnly()
             .UseGO(BFD_GO_FIRE_2, /*search*/ BFD_FIRE_SEARCH).SkipIfInstanceData(BFD_TYPE_FIRE2, BFD_STATE_DONE)
-            .KillCreatureEngage(BFD_NPC_SOFTSHELL, 1, /*search*/ 90.0f)
+            .KillCreatureEngage(BFD_NPC_SOFTSHELL, 1, /*search*/ 90.0f).SummonsOnly()
             .UseGO(BFD_GO_FIRE_3, /*search*/ BFD_FIRE_SEARCH).SkipIfInstanceData(BFD_TYPE_FIRE3, BFD_STATE_DONE)
-            .KillCreatureEngage(BFD_NPC_CRUSTACEAN, 1, /*search*/ 90.0f)
+            .KillCreatureEngage(BFD_NPC_CRUSTACEAN, 1, /*search*/ 90.0f).SummonsOnly()
             .UseGO(BFD_GO_FIRE_4, /*search*/ BFD_FIRE_SEARCH).SkipIfInstanceData(BFD_TYPE_FIRE4, BFD_STATE_DONE)
-            .KillCreatureEngage(BFD_NPC_SERVANT, 1, /*search*/ 90.0f)
+            .KillCreatureEngage(BFD_NPC_SERVANT, 1, /*search*/ 90.0f).SummonsOnly()
             .WaitForGOState(BFD_GO_PORTAL, GO_STATE_ACTIVE, /*timeout*/ 60000, /*search*/ 60.0f)
             .Build());
 
