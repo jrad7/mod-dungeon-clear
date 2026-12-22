@@ -75,6 +75,16 @@ namespace DcPullDecision
     // verdict.
     PullVerdict DecidePull(PullObservation const& o);
 
+    // Once the Forming dwell expires, ordinary Advanced and overlap pulls
+    // both proceed; teammates can finish converging during the drag.
+    inline constexpr std::uint32_t PartySetTimeoutMs = 8000;
+
+    constexpr bool CanAdvanceFromForming(bool partySet, std::uint32_t elapsedMs,
+                                         std::uint32_t budgetMs = PartySetTimeoutMs)
+    {
+        return partySet || elapsedMs > budgetMs;
+    }
+
     // An overlap plan can never choose a body tag. A temporarily unusable
     // opener is a wait, not a reason to switch to a walk-in immediately.
     enum class OverlapTagStep : std::uint8_t { Hold, Cast, Handoff };

@@ -258,28 +258,99 @@ TEST(DcOverlapPull, RetriesKeepPlanButClearTagAfterTargetLossOrFizzle)
     EXPECT_TRUE(pull.tagTarget.IsEmpty());
 }
 
-TEST(DcOverlapPull, UnsafeTagHandsOffActualTargetAndDoesNotHoldParty)
+TEST(DcOverlapPull, UnsafeTagReleasesCampWithoutVetoingOrdinaryAdvancedOrPatrol)
 {
     DcPullContext pull;
-    ObjectGuid const stale(uint64(42)), actual(uint64(43));
-    pull.decisionTarget = stale;
+    ObjectGuid const target(uint64(42));
+    pull.decisionTarget = target;
     pull.decision = DcPullDecisionCode::Advanced;
     pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
     pull.PublishCamp(*pull.overlapCamp, 100);
     pull.Transition(DcPullPhase::Advancing, 200);
-    pull.pullTarget = pull.tagTarget = stale;
+    pull.pullTarget = pull.tagTarget = target;
     pull.scoutAggroMs = 250;
 
-    pull.AbortOverlapPull(actual, 300);
+    pull.AbortOverlapPull(target, 300);
     EXPECT_EQ(pull.phase, DcPullPhase::Idle);
     EXPECT_EQ(pull.decision, DcPullDecisionCode::Leeroy);
-    EXPECT_EQ(pull.decisionTarget, actual);
-    EXPECT_EQ(pull.abortTarget, actual);
-    EXPECT_EQ(pull.overlapAbortTarget, actual);
+    EXPECT_EQ(pull.decisionTarget, target);
+    EXPECT_EQ(pull.overlapAbortTarget, target);
+    EXPECT_TRUE(pull.abortTarget.IsEmpty()); // the stock trigger must still allow this pack
     EXPECT_FALSE(pull.HasCamp());
     EXPECT_FALSE(pull.overlapCamp);
     EXPECT_TRUE(pull.tagTarget.IsEmpty());
     EXPECT_FALSE(pull.ScoutAggroHolding(301, 100));
+
+    PullObservation o = Base();
+    o.sameTarget = pull.decisionTarget == target;
+    o.advanced = true; // for example, a patrol joins during the handoff
+    EXPECT_EQ(DecidePull(o), PullVerdict::Advanced);
+    o.patrolWaitEnabled = o.patrolContended = o.atCommitRange = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::PatrolWaitHold);
+
+    pull.Transition(DcPullPhase::Forming, 1200); // a new ordinary Advanced commit
+    EXPECT_TRUE(pull.overlapAbortTarget.IsEmpty());
+}
+
+TEST(DcOverlapPull, ReplacementByLargerPackGetsFreshAdvancedVerdict)
+{
+    DcPullContext pull;
+    ObjectGuid const replacement(uint64(43));
+    pull.decisionTarget = ObjectGuid(uint64(42));
+    pull.decision = DcPullDecisionCode::Advanced;
+    pull.decisionSince = 250;
+    pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
+    pull.PublishCamp(*pull.overlapCamp, 100);
+    pull.Transition(DcPullPhase::Advancing, 200);
+
+    pull.AbortOverlapPull(replacement, 300);
+    EXPECT_EQ(pull.decision, DcPullDecisionCode::None);
+    EXPECT_TRUE(pull.decisionTarget.IsEmpty());
+    EXPECT_TRUE(pull.overlapAbortTarget.IsEmpty());
+    EXPECT_FALSE(pull.HasCamp());
+    PullObservation o = Base();
+    o.sameTarget = pull.decisionTarget == replacement;
+    o.recheckElapsed = false; // a replacement must not inherit the old pack's throttle
+    o.advanced = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::Advanced);
+}
+
+TEST(DcOverlapPull, AuthoredReplacementDoesNotInheritPullTriggerVeto)
+{
+    DcPullContext pull;
+    ObjectGuid const pullbackBoss(uint64(43));
+    pull.decisionTarget = pull.pullTarget = ObjectGuid(uint64(42));
+    pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
+    pull.PublishCamp(*pull.overlapCamp, 100);
+    pull.Transition(DcPullPhase::Forming, 200);
+
+    pull.AbortOverlapPull(pullbackBoss, 300);
+    EXPECT_EQ(pull.phase, DcPullPhase::Idle);
+    EXPECT_TRUE(pull.pullTarget.IsEmpty());
+    EXPECT_NE(pull.abortTarget, pullbackBoss); // the authored pull does not use the governor
+    EXPECT_NE(pull.overlapAbortTarget, pullbackBoss);
+    EXPECT_FALSE(pull.HasCamp());
+}
+
+TEST(DcOverlapPull, LossOfVerdictEndsHandoffSuppression)
+{
+    DcPullContext pull;
+    ObjectGuid const target(uint64(42));
+    pull.decisionTarget = target;
+    pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
+    pull.AbortOverlapPull(target, 300);
+    ASSERT_EQ(pull.overlapAbortTarget, target);
+    pull.ClearDynamicVerdict(); // target stayed absent beyond the grace interval
+    EXPECT_TRUE(pull.overlapAbortTarget.IsEmpty());
+}
+
+TEST(DcOverlapPull, FormingTimeoutProceedsWithoutAReadyPartyLikeOrdinaryAdvanced)
+{
+    using DcPullDecision::CanAdvanceFromForming;
+    EXPECT_FALSE(CanAdvanceFromForming(false, 8000));
+    EXPECT_TRUE(CanAdvanceFromForming(false, 8001));
+    EXPECT_TRUE(CanAdvanceFromForming(true, 100));
+    EXPECT_FALSE(CanAdvanceFromForming(false, 8001, 12000)); // longer authored dwell
 }
 
 TEST(DcOverlapPull, PromotedPullWaitsForItsRangedTagThenHandsOffOnTimeout)
@@ -323,6 +394,9 @@ TEST(DcOverlapPull, ReturnAppliesTheVerticalBandAcrossTheLeg)
     EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 9}, {10, 0, -1},
                                                    sphere, 3.0f, sees));
     EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 4}, {10, 0, 4},
+                                                    sphere, 3.0f, sees));
+    // A sloped leg crosses in XY but never enters the vertical attack band.
+    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 20}, {10, 0, 10},
                                                     sphere, 3.0f, sees));
     EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 0}, {0, 0, 0},
                                                    sphere, 3.0f, sees));

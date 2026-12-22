@@ -188,8 +188,6 @@ namespace
         {
             auto& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
             pull.DiscardOverlapPull(getMSTime());
-            if (!pull.overlapAbortTarget.IsEmpty() && pull.abortTarget == pull.overlapAbortTarget)
-                pull.abortTarget.Clear();
             pull.overlapAbortTarget.Clear();
             pull.camp = bot->GetPosition();
         }

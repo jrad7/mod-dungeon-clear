@@ -631,11 +631,13 @@ namespace
         if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2)
             return {};
         path.ShortenPathUntilDist(end, attackRange);
-        auto spheres = DcEngageGeometry::BystanderSpheres(tank, destination, target, path.GetPath());
+        auto spheres =
+            DcEngageGeometry::BystanderSpheres(tank, destination, target, path.GetPath());
         // This is a crossing, not a target (or tank) already standing in reach.
         std::erase_if(spheres, [&](auto const& s)
         {
-            return DcEngageGeometry::BystanderCoversPoint(s, destination, CREATURE_Z_ATTACK_RANGE) ||
+            return DcEngageGeometry::BystanderCoversPoint(s, destination,
+                                                        CREATURE_Z_ATTACK_RANGE) ||
                    DcEngageGeometry::BystanderCoversPoint(s, tank->GetPosition(),
                                                         CREATURE_Z_ATTACK_RANGE);
         });
@@ -650,6 +652,7 @@ namespace
             !DcSettings::GetBool(tank, "PullOverlapRangedTag") ||
             DcSettings::GetBool(tank, "PullEnRouteAvoid") ||
             tank->GetMap()->IsRaid() ||
+            DcTargeting::IsDungeonBossEntry(ctx, target->GetEntry()) ||
             DcTickMemoAccess::ScriptedStage(tank, ctx) ||
             DcTargeting::IsRoomClearActive(tank, ctx) ||
             FightInPlaceRegistry::IsNoPullZone(tank->GetMapId(), target->GetPositionX(),
@@ -902,14 +905,6 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
         return;
     }
     pull.targetLostSince = 0;
-    if (target->GetGUID() == pull.overlapAbortTarget)
-    {
-        pull.overlapCamp.reset();
-        pull.abortTarget = pull.decisionTarget = target->GetGUID();
-        apply(false, DcPullDecisionCode::Leeroy);
-        return;
-    }
-
     // Room-clear override: a room whose RoomAggroRegistry row carries a pullOutRadius
     // (the Mechanar's Sepethrea) shrinks the room-trash exclusion to KEEP a pack
     // parked on the boss's aggro edge as clearable trash. That is only safe if the
@@ -1049,7 +1044,7 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
         }
 
         DcPullDecision::PullVerdict v = DcPullDecision::DecidePull(obs);
-        if (v == DcPullDecision::PullVerdict::Leeroy)
+        if (v == DcPullDecision::PullVerdict::Leeroy && target->GetGUID() != pull.overlapAbortTarget)
         {
             pull.overlapCamp = ChooseOverlapCamp(botAI, context, target);
             obs.overlapReturnReady = pull.overlapCamp.has_value();
@@ -1105,6 +1100,7 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
 
     // New pack: size it up fresh and stamp the latch + re-check clock.
     pull.overlapCamp.reset();
+    pull.overlapAbortTarget.Clear();
     pull.patrolWaitSince = 0;
     DcPullClassification cls;
     bool const advanced = ClassifyPullAdvanced(botAI, target, &cls) || forceAdv;

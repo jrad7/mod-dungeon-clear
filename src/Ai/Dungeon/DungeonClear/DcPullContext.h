@@ -405,7 +405,8 @@ struct DcPullContext
     // Belongs to decisionTarget, including retries after a transient target loss
     // or fizzle. An Idle phase alone must not turn this into generic Advanced.
     std::optional<Position> overlapCamp;
-    ObjectGuid overlapAbortTarget;
+    std::optional<uint32> overlapReturnCheckedMs; // last successful check on this tag leg
+    ObjectGuid overlapAbortTarget; // suppress repeat overlap promotion before combat, not sizing
 
     // --- dynamic verdict (pull setting == 2) ------------------------------
     DcPullDecisionCode decision = DcPullDecisionCode::None;  // standing pull verdict
@@ -488,6 +489,8 @@ struct DcPullContext
     void ClearDynamicVerdict()
     {
         overlapCamp.reset();
+        overlapReturnCheckedMs.reset();
+        overlapAbortTarget.Clear();
         decision        = DcPullDecisionCode::None;
         decisionTarget  = ObjectGuid::Empty;
         decisionSince   = 0;
@@ -507,6 +510,7 @@ struct DcPullContext
     // on a problem pack.
     void EnterEngage(uint32 nowMs)
     {
+        overlapReturnCheckedMs.reset();
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(DcPullPhase::Engage), nowMs);
         phase = DcPullPhase::Engage;
         phaseSince = nowMs;
@@ -537,6 +541,9 @@ struct DcPullContext
         // the graceful release delay (a safety release is always immediate).
         if (phase == DcPullPhase::Idle || phase == DcPullPhase::Engage)
             partyReleased = false;
+        if (p == DcPullPhase::Forming)
+            overlapAbortTarget.Clear();
+        overlapReturnCheckedMs.reset();
         if (p == DcPullPhase::Idle && overlapCamp)
         {
             tagTarget.Clear();
@@ -558,12 +565,16 @@ struct DcPullContext
         scoutAggroMs = 0;
     }
 
-    void AbortOverlapPull(ObjectGuid target, uint32 nowMs)
+    void AbortOverlapPull(ObjectGuid currentTarget, uint32 nowMs)
     {
+        bool const sameTarget = !currentTarget.IsEmpty() && currentTarget == decisionTarget;
         DiscardOverlapPull(nowMs);
-        overlapAbortTarget = abortTarget = target;
-        decisionTarget = target;
+        if (!sameTarget)
+            return; // Leave a replacement to its own classification or authored plan.
+
+        overlapAbortTarget = decisionTarget = currentTarget;
         decision = DcPullDecisionCode::Leeroy;
+        decisionSince = nowMs; // give ordinary engage its normal recheck interval
     }
 
     // Camp-safety valve outcome (pure — gtested via TestPullDecisions). A held
