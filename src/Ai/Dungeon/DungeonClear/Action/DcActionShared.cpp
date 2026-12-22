@@ -47,6 +47,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMapScope.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
@@ -338,10 +339,10 @@ namespace DcActionShared
                     p->UpdateSpeed(MOVE_RUN, /*forced*/ true);
             };
             unboost(bot);
+            Map const* map = bot->FindMap();
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* member = ref->GetSource(); member && member != bot &&
-                                                           member->GetMapId() == bot->GetMapId())
+                    if (Player* member = ref->GetSource(); member != bot && DcMapScope::Contains(map, member))
                         unboost(member);
         }
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + reason);

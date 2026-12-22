@@ -16,6 +16,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCorpseRunDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMapScope.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -132,7 +134,8 @@ namespace
     std::mutex episodeIndexMutex;
     // Own the episode until the world tick has completed any abort cleanup,
     // even if a manual stop/disband has already reset the owner's run state.
-    std::unordered_map<ObjectGuid, std::shared_ptr<DcCorpseRunEpisode>> episodeIndex;
+    using EpisodeKey = std::pair<ObjectGuid, std::uint64_t>;
+    std::map<EpisodeKey, std::shared_ptr<DcCorpseRunEpisode>> episodeIndex;
     std::unordered_map<ObjectGuid, std::weak_ptr<DcCorpseRunEpisode>> runnerIndex;
 
     std::shared_ptr<DcCorpseRunEpisode> FindEpisode(Player* bot)
@@ -142,7 +145,12 @@ namespace
         std::lock_guard lock(episodeIndexMutex);
         if (auto it = runnerIndex.find(bot->GetGUID()); it != runnerIndex.end())
             return it->second.lock();
-        auto it = bot->GetGroup() ? episodeIndex.find(bot->GetGroup()->GetGUID()) : episodeIndex.end();
+        Group const* group = bot->GetGroup();
+        Map const* map = bot->FindMap();
+        if (!group || !DcMapScope::Contains(map, bot))
+            return {};
+        auto const it = episodeIndex.find({group->GetGUID(),
+            DcMapScope::InstanceKey(map->GetId(), map->GetInstanceId())});
         return it == episodeIndex.end() ? nullptr : it->second;
     }
 
@@ -150,7 +158,8 @@ namespace
     {
         std::lock_guard lock(episodeIndexMutex);
         if (runnerIndex.find(episode->runner) != runnerIndex.end() ||
-            !episodeIndex.emplace(episode->group, episode).second)
+            !episodeIndex.emplace(EpisodeKey{episode->group,
+                DcMapScope::InstanceKey(episode->map, episode->instance)}, episode).second)
             return false;
         runnerIndex[episode->runner] = episode;
         return true;
@@ -160,13 +169,14 @@ namespace
     {
         std::lock_guard lock(episodeIndexMutex);
         runnerIndex.erase(e.runner);
-        episodeIndex.erase(e.group);
+        episodeIndex.erase({e.group, DcMapScope::InstanceKey(e.map, e.instance)});
     }
 
     bool InEpisodeMap(Player const* player, DcCorpseRunEpisode const& episode)
     {
-        return player && player->IsInWorld() && !player->IsBeingTeleported() &&
-               player->GetMapId() == episode.map && player->GetInstanceId() == episode.instance;
+        Map const* map = player ? player->FindMap() : nullptr;
+        return map && map->GetId() == episode.map && map->GetInstanceId() == episode.instance &&
+               DcMapScope::Contains(map, player);
     }
 
     char const* PhaseName(Phase phase)
@@ -227,24 +237,24 @@ namespace
                            std::vector<Player*> const& players, uint32 now)
     {
         Group* group = bot->GetGroup();
-        if (!group || !owner->IsInWorld() || owner->IsBeingTeleported() || owner->GetMap() != bot->GetMap())
+        Map const* map = bot->FindMap();
+        if (!group || !DcMapScope::Contains(map, owner))
             return false;
         std::vector<DcCorpseRunDecision::Member> choices;
         choices.reserve(players.size());
         for (Player* p : players)
         {
-            bool const inInstance = p->IsInWorld() && p->GetMap() == bot->GetMap() &&
-                                    !p->IsBeingTeleported();
+            // BuildSnapshot admits only players present in this Map object.
             bool const dead = p->isDead();
-            if (inInstance && !dead && (p->IsInCombat() || DcCombatFlag::IsEngaged(p)))
+            if (!dead && (p->IsInCombat() || DcCombatFlag::IsEngaged(p)))
                 return false;
             bool const isBot = GET_PLAYERBOT_AI(p) != nullptr;
             uint8 const cls = p->getClass();
             bool const preferred = cls == CLASS_PRIEST || cls == CLASS_PALADIN || cls == CLASS_SHAMAN;
             // Unreleased bodies still belong to the Player on this map.
-            bool const bodyHere = inInstance && (!dead || !p->HasPlayerFlag(PLAYER_FLAGS_GHOST));
+            bool const bodyHere = !dead || !p->HasPlayerFlag(PLAYER_FLAGS_GHOST);
             choices.push_back({dead, isBot, PlayerbotAI::IsHeal(p), preferred,
-                               p != owner && dead && isBot && FindKnownResurrectSpell(p, true), bodyHere, p == owner});
+                               p != owner && dead && isBot && bodyHere && FindKnownResurrectSpell(p, true), bodyHere, p == owner});
         }
         auto const admission = Admit(choices);
         if (admission.runner < 0)
@@ -747,10 +757,11 @@ namespace
         Group const* group = p->GetGroup();
         if (!group)
             return false;
+        Map const* map = p->FindMap();
         for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player const* member = ref->GetSource();
-            if (member && member != p && member->GetMapId() == p->GetMapId() &&
+            if (member != p && DcMapScope::Contains(map, member) &&
                 member->isDead() && member->isResurrectRequestedBy(p->GetGUID()))
                 return true;
         }
@@ -837,14 +848,17 @@ namespace
         return false;
     }
 
-    // Same-map group snapshot, KEEPING dead members (unlike the Smart Rest
+    // Same-instance group snapshot, KEEPING dead members (unlike the Smart Rest
     // snapshot — the corpses are the whole point here). `players` receives the
     // matching Player* per row so verdict indices resolve to live identities.
     void BuildSnapshot(Player* bot, Player* owner, std::vector<Member>& out,
                        std::vector<Player*>& players)
     {
+        Map const* map = bot->FindMap();
         auto add = [&](Player* member)
         {
+            if (!DcMapScope::Contains(map, member))
+                return;
             Member m;
             m.isDead = member->isDead();
             m.canRezClass = IsRezClass(member);
@@ -864,12 +878,7 @@ namespace
             return;
         }
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
-                continue;
-            add(member);
-        }
+            add(ref->GetSource());
     }
 
     // Instantaneous "is the party fighting" read for the clock freeze. The
@@ -920,12 +929,11 @@ namespace
         Group* group = bot->GetGroup();
         if (!group)
             return DcCombatFlag::IsEngaged(bot);
+        Map const* map = bot->FindMap();
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
-                continue;
-            if (DcCombatFlag::IsEngaged(member))
+            if (DcMapScope::Contains(map, member) && DcCombatFlag::IsEngaged(member))
                 return true;
         }
         return false;
@@ -944,12 +952,11 @@ namespace
         Group* group = bot->GetGroup();
         if (!group)
             return true;
+        Map const* map = bot->FindMap();
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
-                continue;
-            if (member->isDead())
+            if (DcMapScope::Contains(map, member) && member->isDead())
                 return true;
         }
         return false;
@@ -1001,8 +1008,6 @@ namespace
         DcRunState& run = DcRun::Of(ownerAI);
         if (!run.enabled)
             return plan;
-        bool const corpseRunEnabled = SupportsCorpseRun(bot->FindMap()) &&
-                                      DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery");
         uint32 const now = getMSTime();
         if (run.paused)
             return plan;
@@ -1021,6 +1026,9 @@ namespace
                 FinishPartyRestore(run, run.rezAnnounceMs ? GET_PLAYERBOT_AI(bot) : nullptr);
             return plan;  // None / NoDeaths
         }
+
+        bool const corpseRunEnabled = SupportsCorpseRun(bot->FindMap()) &&
+                                      DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery");
 
         // First corpse by group order, for the disable messages.
         for (std::size_t i = 0; i < members.size(); ++i)
@@ -1491,9 +1499,20 @@ namespace DcCorpseRun
 
     ObjectGuid ControlOwner(Player* issuer)
     {
-        if (auto episode = FindEpisode(issuer); episode && issuer->GetGroup() &&
-            issuer->GetGroup()->GetGUID() == episode->group)
-            return episode->owner;
+        auto episode = FindEpisode(issuer);
+        if (!episode || !issuer->GetGroup() || issuer->GetGroup()->GetGUID() != episode->group)
+            return ObjectGuid::Empty;
+
+        // Settings queries and writes arrive through world-thread chat handlers.
+        // A run might have ended before Tick removes its old episode index row.
+        Player* owner = ObjectAccessor::FindConnectedPlayer(episode->owner);
+        PlayerbotAI* ai = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
+        if (owner && owner->GetGroup() == issuer->GetGroup() && ai)
+        {
+            DcRunState const& run = DcRun::Of(ai);
+            if (run.enabled && run.corpseRun == episode)
+                return episode->owner;
+        }
         return ObjectGuid::Empty;
     }
 
@@ -1848,12 +1867,11 @@ namespace DcRezRecovery
         // A corpse among idle hostiles is not a recovery in progress either — the
         // kernel stands down on it (UnsafeStandDown), so holding the run over it
         // would park the party with nobody walking. Same scan as the snapshot.
+        Map const* map = leaderTank->FindMap();
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != leaderTank->GetMapId())
-                continue;
-            if (member->isDead() && !CorpseAmongIdleHostiles(member))
+            if (DcMapScope::Contains(map, member) && member->isDead() && !CorpseAmongIdleHostiles(member))
                 return true;
         }
         return false;
@@ -1872,12 +1890,11 @@ namespace DcRezRecovery
         Group* group = bot->GetGroup();
         if (!group)
             return bot->IsAlive() && IsRezClass(bot);
+        Map const* map = bot->FindMap();
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
-                continue;
-            if (member->IsAlive() && IsRezClass(member))
+            if (DcMapScope::Contains(map, member) && member->IsAlive() && IsRezClass(member))
                 return true;
         }
         return false;
@@ -2016,7 +2033,7 @@ namespace DcRezRecovery
         Group* group = owner->GetGroup();
         auto const regroupMember = [&](Player* member)
         {
-            if (!member || !member->IsInWorld() || member->GetMapId() != map->GetId())
+            if (!DcMapScope::Contains(map, member))
                 return;
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
             if (!memberAI)

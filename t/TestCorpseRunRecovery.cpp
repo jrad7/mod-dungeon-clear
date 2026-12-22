@@ -9,6 +9,7 @@
 #include "gtest/gtest.h"
 
 #include "DcCorpseRunDecision.h"
+#include "DcMapScope.h"
 
 namespace
 {
@@ -19,6 +20,38 @@ namespace
     constexpr Member preferred{true, true, false, true, true, true};
     constexpr Member other{true, true, false, false, true, true};
     constexpr Member untrained{true, true, true, true, false, true};
+
+    TEST(DcCorpseRunRecovery, SplitCopiesCannotReadOneAnothersOwnerOrRecoveryCandidates)
+    {
+        struct Instance { unsigned mapId; unsigned instanceId; };
+        struct PartyMember
+        {
+            Instance const* map;
+            bool transferring = false;
+            mutable bool touched = false;
+
+            Instance const* FindMap() const { return map; }
+            bool IsInWorld() const { touched = true; return true; }
+            bool IsBeingTeleported() const { return transferring; }
+        };
+
+        Instance const deadminesA{36, 101};
+        Instance const deadminesB{36, 102};
+        PartyMember const owner{&deadminesA};
+        PartyMember const corpse{&deadminesB};
+        PartyMember const transferring{&deadminesA, true};
+
+        EXPECT_FALSE(DcMapScope::Contains(&deadminesA, &corpse));
+        EXPECT_FALSE(DcMapScope::Contains(&deadminesB, &owner));
+        EXPECT_FALSE(corpse.touched);
+        EXPECT_FALSE(owner.touched);
+
+        EXPECT_TRUE(DcMapScope::Contains(&deadminesA, &owner));
+        EXPECT_TRUE(DcMapScope::Contains(&deadminesB, &corpse));
+        EXPECT_FALSE(DcMapScope::Contains(&deadminesA, &transferring));
+        EXPECT_NE(DcMapScope::InstanceKey(deadminesA.mapId, deadminesA.instanceId),
+                  DcMapScope::InstanceKey(deadminesB.mapId, deadminesB.instanceId));
+    }
 
     TEST(DcCorpseRunRecovery, ChoosesHealerThenPreferredClassThenGroupOrder)
     {

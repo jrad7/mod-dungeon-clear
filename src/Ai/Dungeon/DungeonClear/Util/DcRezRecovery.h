@@ -20,7 +20,7 @@ class SpellInfo;
 
 // Engine glue for post-combat party resurrection (see DcRezDecision.h for the
 // kernel semantics). This is the only place the feature touches game objects:
-// it resolves the run owner, snapshots the same-map group (KEEPING dead
+// it resolves the run owner, snapshots the same-instance group (KEEPING dead
 // members), reads the settings via DcSettings, stamps/clears the recovery
 // clock on the owner's DcRunState, runs the pure kernel, and emits the
 // (deduped) party-chat announcements.
@@ -29,8 +29,8 @@ class SpellInfo;
 // elects among ALIVE tank bots, so when the leader itself is the corpse the
 // election returns null (or a different tank whose own run state is default).
 // Recovery must keep working exactly then — a healer follower has to walk over
-// and raise its tank — so ResolveRunOwner falls back to scanning the same-map
-// group for the member whose OWN DcRunState is enabled (the run owner), dead
+// and raise its tank — so ResolveRunOwner falls back to scanning group members
+// in the same live instance for the member whose own DcRunState is enabled, dead
 // or alive. All clocks/announce stamps live on that owner's run state and are
 // written cross-bot (the same single-threaded access DcSmartRest relies on),
 // dying with DcRunState::Reset() automatically.
@@ -139,8 +139,9 @@ namespace DcCorpseRun
     };
 
     Status Inspect(Player* bot);
-    // Group controls address the saved owner, even if its bot cannot run an engine.
+    // World-thread settings handlers can use the saved active owner even while dead.
     ObjectGuid ControlOwner(Player* issuer);
+    // Group controls address the episode for the issuer's instance.
     bool QueueControl(Player* issuer, std::string_view action, std::string_view param = {});
     void Tick();
     // Return true for any dead member whose stock actions the episode owns.
