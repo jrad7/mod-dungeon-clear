@@ -234,11 +234,11 @@ namespace
     }
 
     DcTickMemo::PatrolProbe const& GetProbe(AiObjectContext* context, Player& tank, Creature& target,
-                                           Position const& camp, std::uint32_t now, std::uint32_t remaining,
+                                           Position const& camp, std::uint32_t remaining,
                                            std::uint64_t tracked)
     {
         auto& memo = context->GetValue<DcTickMemo&>(DcKey::TickMemo)->Get();
-        memo.EnsureFresh(now);
+        memo.EnsureFresh(getMSTime());
         auto& saved = memo.patrolProbe;
         std::uint64_t const guid = target.GetGUID().GetRawValue();
         Point const here = At(tank), campAt = At(camp);
@@ -366,7 +366,7 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
         return false;
     Position const& camp = plan ? *plan : pull.HasCamp() && pull.phase != DcPullPhase::Idle
         ? pull.camp : static_cast<Position const&>(*bot);
-    auto const& probe = GetProbe(context, *bot, *target, camp, now, guard.Remaining(now), guard.TrackedPatrol());
+    auto const& probe = GetProbe(context, *bot, *target, camp, guard.Remaining(getMSTime()), guard.TrackedPatrol());
     std::uint32_t const decisionAt = getMSTime();
     if (Finish(bot, context, decisionAt, guard.Expire(decisionAt), "deadline"))
         return false;
@@ -382,7 +382,7 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
     if (!wasHolding)
     {
         DC_PULL_DEBUG("[DC:{}] patrol intercept: hold (approaching patrol {}, trash {})",
-                      bot->GetName(), probe.patrol, target->GetGUID().ToString());
+                      bot->GetName(), ObjectGuid(probe.patrol).ToString(), target->GetGUID().ToString());
         ScheduleExpiry(bot, decisionAt, guard.Remaining(getMSTime()));
     }
     return true;

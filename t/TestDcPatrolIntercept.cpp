@@ -64,6 +64,27 @@ namespace
         EXPECT_NEAR(*intercept, 13000, 4);
     }
 
+    TEST(DcPatrolIntercept, ZeroDurationLoopTerminatesWithoutForecastMovement)
+    {
+        int durationCalls = 0;
+        // Give a broken loop a timed segment on its third pass so it fails
+        // the assertion rather than hanging the test process.
+        int const elapsed = WalkSpline({0, 0, 0}, 0, 2, 0, 0, true, 1, 1,
+            [&](int) { return ++durationCalls <= 4 ? 0 : 1; },
+            [](int, float) { return Point{1, 0, 0}; },
+            [](Point, Point, int, int) { return true; });
+        EXPECT_EQ(elapsed, 0);
+    }
+
+    TEST(DcPatrolIntercept, DistancePrefilterRetainsReachAlongTheWholeSegment)
+    {
+        Point const origin{0, 0, 0};
+        Point const stand{3, 4, 0};
+        EXPECT_TRUE(MightReach(origin, origin, stand, 5.f));
+        EXPECT_FALSE(MightReach(origin, origin, stand, 4.99f));
+        EXPECT_TRUE(MightReach({-10, 0, 0}, {10, 0, 0}, stand, 4.f));
+    }
+
     TEST(DcPatrolIntercept, StandSafetyChecksContactAfter32Segments)
     {
         Stand const stand{{33, 0, 0}, .5f, 1.f};
@@ -162,6 +183,13 @@ namespace
         Point const upstairs{hostile.x, hostile.y, hostile.z + 10.0f};
         EXPECT_FALSE(ThreatensStand(upstairs, upstairs, stand, 0, 0, WaitLimitMs));
         EXPECT_FALSE(ThreatensStand({50, -812.90f, 19.77f}, here, stand, 6600, 5000, WaitLimitMs));
+    }
+
+    TEST(DcPatrolIntercept, LateReleaseCreditsOnlyTheWaitBudget)
+    {
+        std::uint32_t phaseSince = 1000;
+        CreditClock(phaseSince, 10000, 8000);
+        EXPECT_EQ(10000u - phaseSince, 2000u);
     }
 
     TEST(DcPatrolIntercept, FollowerCombatEntryPreservesTheAdvancingBudget)
