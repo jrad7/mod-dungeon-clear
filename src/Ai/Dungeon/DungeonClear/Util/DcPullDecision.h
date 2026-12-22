@@ -75,8 +75,11 @@ namespace DcPullDecision
     // verdict.
     PullVerdict DecidePull(PullObservation const& o);
 
-    // Once the Forming dwell expires, ordinary Advanced and overlap pulls
-    // both proceed; teammates can finish converging during the drag.
+    // Longest the tank waits in Forming for the party to park and go passive.
+    // Sized to cover the walk back to a far camp (PullSetback can be tens of
+    // yards). After the timeout, both ordinary Advanced and overlap pulls tag
+    // anyway; the party finishes converging during the drag. The between-pulls
+    // gate already ensured the party was close and rested before the pull began.
     inline constexpr std::uint32_t PartySetTimeoutMs = 8000;
 
     constexpr bool CanAdvanceFromForming(bool partySet, std::uint32_t elapsedMs,

@@ -1044,7 +1044,8 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
         }
 
         DcPullDecision::PullVerdict v = DcPullDecision::DecidePull(obs);
-        if (v == DcPullDecision::PullVerdict::Leeroy && target->GetGUID() != pull.overlapAbortTarget)
+        if (v == DcPullDecision::PullVerdict::Leeroy &&
+            target->GetGUID() != pull.overlapAbortTarget)
         {
             pull.overlapCamp = ChooseOverlapCamp(botAI, context, target);
             obs.overlapReturnReady = pull.overlapCamp.has_value();

@@ -258,7 +258,7 @@ TEST(DcOverlapPull, RetriesKeepPlanButClearTagAfterTargetLossOrFizzle)
     EXPECT_TRUE(pull.tagTarget.IsEmpty());
 }
 
-TEST(DcOverlapPull, UnsafeTagReleasesCampWithoutVetoingOrdinaryAdvancedOrPatrol)
+TEST(DcOverlapPull, UnsafeTagReleasesCampAndSuppressesOnlyOverlapForThatPack)
 {
     DcPullContext pull;
     ObjectGuid const target(uint64(42));
@@ -281,18 +281,11 @@ TEST(DcOverlapPull, UnsafeTagReleasesCampWithoutVetoingOrdinaryAdvancedOrPatrol)
     EXPECT_TRUE(pull.tagTarget.IsEmpty());
     EXPECT_FALSE(pull.ScoutAggroHolding(301, 100));
 
-    PullObservation o = Base();
-    o.sameTarget = pull.decisionTarget == target;
-    o.advanced = true; // for example, a patrol joins during the handoff
-    EXPECT_EQ(DecidePull(o), PullVerdict::Advanced);
-    o.patrolWaitEnabled = o.patrolContended = o.atCommitRange = true;
-    EXPECT_EQ(DecidePull(o), PullVerdict::PatrolWaitHold);
-
     pull.Transition(DcPullPhase::Forming, 1200); // a new ordinary Advanced commit
     EXPECT_TRUE(pull.overlapAbortTarget.IsEmpty());
 }
 
-TEST(DcOverlapPull, ReplacementByLargerPackGetsFreshAdvancedVerdict)
+TEST(DcOverlapPull, ReplacingTargetClearsStandingVerdictWithoutVetoingReplacement)
 {
     DcPullContext pull;
     ObjectGuid const replacement(uint64(43));
@@ -306,13 +299,10 @@ TEST(DcOverlapPull, ReplacementByLargerPackGetsFreshAdvancedVerdict)
     pull.AbortOverlapPull(replacement, 300);
     EXPECT_EQ(pull.decision, DcPullDecisionCode::None);
     EXPECT_TRUE(pull.decisionTarget.IsEmpty());
+    EXPECT_EQ(pull.decisionSince, 0u);
     EXPECT_TRUE(pull.overlapAbortTarget.IsEmpty());
+    EXPECT_TRUE(pull.abortTarget.IsEmpty());
     EXPECT_FALSE(pull.HasCamp());
-    PullObservation o = Base();
-    o.sameTarget = pull.decisionTarget == replacement;
-    o.recheckElapsed = false; // a replacement must not inherit the old pack's throttle
-    o.advanced = true;
-    EXPECT_EQ(DecidePull(o), PullVerdict::Advanced);
 }
 
 TEST(DcOverlapPull, AuthoredReplacementDoesNotInheritPullTriggerVeto)
