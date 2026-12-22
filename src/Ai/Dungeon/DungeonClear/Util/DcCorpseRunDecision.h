@@ -41,6 +41,16 @@ namespace DcCorpseRunDecision
         return !defending && (attackOrMove || name == "dps assist" || name == "tank assist");
     }
 
+    enum class AutoRelease { Stock, Hold, Managed };
+
+    inline constexpr AutoRelease DecideAutoRelease(bool managedDeath, bool electedCanRelease,
+                                                   bool preventStockRelease, bool awaitingAdmission)
+    {
+        if (managedDeath || awaitingAdmission)
+            return electedCanRelease ? AutoRelease::Managed : AutoRelease::Hold;
+        return preventStockRelease ? AutoRelease::Hold : AutoRelease::Stock;
+    }
+
     struct Member
     {
         bool dead;

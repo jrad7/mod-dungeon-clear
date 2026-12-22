@@ -89,6 +89,29 @@ namespace
         EXPECT_EQ(Admit(std::array{humanSurvivor, healer, survivor}).runner, 1);
     }
 
+    TEST(DcCorpseRunRecovery, QuietHoldYieldsToRestButAmbushedSurvivorsCanDefend)
+    {
+        EXPECT_TRUE(BlocksAction("attack", true, false));
+        EXPECT_TRUE(BlocksAction("reach melee", true, false));
+        EXPECT_FALSE(BlocksAction("attack", true, true));
+        EXPECT_FALSE(BlocksAction("reach melee", true, true));
+        EXPECT_FALSE(BlocksAction("dps assist", false, true));
+        EXPECT_TRUE(BlocksAction("attack anything", true, true));
+        EXPECT_TRUE(BlocksAction("pull start", false, true));
+        EXPECT_TRUE(BlocksAction("dungeon clear advance", false, true));
+        EXPECT_FALSE(BlocksAction("eat", false, false));
+        EXPECT_FALSE(BlocksAction("drink", false, false));
+    }
+
+    TEST(DcCorpseRunRecovery, StockReleaseEnabledDoesNotReleaseThePartyBeforeElection)
+    {
+        EXPECT_EQ(DecideAutoRelease(false, false, false, false), AutoRelease::Stock);
+        EXPECT_EQ(DecideAutoRelease(false, false, false, true), AutoRelease::Hold);
+        EXPECT_EQ(DecideAutoRelease(false, true, false, true), AutoRelease::Managed);
+        EXPECT_EQ(DecideAutoRelease(true, false, false, false), AutoRelease::Hold);
+        EXPECT_EQ(DecideAutoRelease(true, true, true, false), AutoRelease::Managed);
+    }
+
     TEST(DcCorpseRunRecovery, DeadRunOwnerIsNeverTheOutdoorRunner)
     {
         Member owner = healer;

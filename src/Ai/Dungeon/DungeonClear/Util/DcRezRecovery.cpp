@@ -221,7 +221,7 @@ namespace
                            std::vector<Player*> const& players, uint32 now)
     {
         Group* group = bot->GetGroup();
-        if (!group)
+        if (!group || !owner->IsInWorld() || owner->IsBeingTeleported() || owner->GetMap() != bot->GetMap())
             return false;
         std::vector<DcCorpseRunDecision::Member> choices;
         choices.reserve(players.size());
@@ -253,7 +253,10 @@ namespace
         episode->instance = bot->GetInstanceId();
         episode->clock = {now};
         auto* ownerAI = GET_PLAYERBOT_AI(owner);
-        episode->trail = ownerAI->GetAiObjectContext()->GetValue<DcPullContext&>(DcKey::PullContext)->Get().breadcrumbs;
+        if (run.corpseRunTrail.empty())
+            episode->trail = ownerAI->GetAiObjectContext()->GetValue<DcPullContext&>(DcKey::PullContext)->Get().breadcrumbs;
+        else
+            episode->trail = std::exchange(run.corpseRunTrail, {});
 
         if (!PublishEpisode(episode))
             return false;
@@ -958,6 +961,7 @@ namespace
         // producing another verdict that clears the NoRezzer floor.
         run.noRezzerSinceMs = 0;
         run.noRezzerQuietSinceMs = 0;
+        run.corpseRunTrail.clear();
     }
 
     DcRezRecovery::Plan EvaluateImpl(Player* bot, bool mutate)
@@ -1024,6 +1028,8 @@ namespace
 
         if (!DcSettings::GetBool(owner->GetGUID(), "PostCombatRez"))
         {
+            if (mutate)
+                run.corpseRunTrail.clear();
             // Feature off: hand the party-died trigger its classic verdict.
             plan.verdict.outcome = DcRezDecision::Outcome::Disable;
             plan.verdict.reason = DcRezDecision::Reason::Disabled;
@@ -1050,6 +1056,7 @@ namespace
         // that runs on EVERY bot, dead leader included, and already resolves the
         // owner. Idempotent and self-limiting: the guard goes false after the first
         // pass and cannot re-fire until a live pull is re-formed.
+        DcPullContext* deadPull = nullptr;
         if (mutate && owner->isDead())
         {
             DcPullContext& pull =
@@ -1061,16 +1068,7 @@ namespace
                          "-> pull FSM reset; the party stops holding a camp nobody is "
                          "dragging to", owner->GetName(), static_cast<uint32>(pull.phase),
                          pull.scriptedStage, pull.HasCamp() ? "set" : "none");
-                if (corpseRunEnabled)
-                {
-                    // The dead owner's recent route is the way back to the
-                    // entrance. Reset combat state, not that route.
-                    auto trail = std::move(pull.breadcrumbs);
-                    pull.Reset();
-                    pull.breadcrumbs = std::move(trail);
-                }
-                else
-                    pull.Reset();
+                deadPull = &pull;
             }
         }
 
@@ -1170,6 +1168,18 @@ namespace
         in.blockedHoldMaxMs = DC_REZ_BLOCKED_HOLD_MAX_MS;
 
         plan.verdict = DcRezDecision::Decide(in, members);
+        bool const noRezzer = plan.verdict.reason == DcRezDecision::Reason::NoRezzer ||
+                              plan.verdict.reason == DcRezDecision::Reason::NoRezzerInFight;
+        if (mutate && (!corpseRunEnabled || !noRezzer))
+            run.corpseRunTrail.clear();
+        if (deadPull)
+        {
+            // Retire live pull state immediately. Only a pending corpse run
+            // borrows the trail, and it cannot keep the old camp or pull target.
+            if (corpseRunEnabled && noRezzer && !deadPull->breadcrumbs.empty())
+                run.corpseRunTrail = std::move(deadPull->breadcrumbs);
+            deadPull->Reset();
+        }
         if (mutate && !rezBlocked && CanStart(corpseRunEnabled, in, plan.verdict) &&
             TryStartCorpseRun(bot, owner, run, players, now))
         {
@@ -1186,8 +1196,6 @@ namespace
         // clears them, so a rezzer coming back up (or a fresh episode) starts clean.
         if (mutate)
         {
-            bool const noRezzer = plan.verdict.reason == DcRezDecision::Reason::NoRezzer ||
-                                  plan.verdict.reason == DcRezDecision::Reason::NoRezzerInFight;
             if (!noRezzer)
             {
                 run.noRezzerSinceMs = 0;

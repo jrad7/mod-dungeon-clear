@@ -1367,14 +1367,14 @@ bool DcResumeOnDoorOpenedAction::Execute(Event event)
 
 bool DcCorpseRunAction::Execute(Event event)
 {
+    Player* runOwner = DcLeaderSignal::FindRunOwner(bot);
+    if (runOwner ? runOwner != bot : !DcLeaderSignal::IsDungeonClearLeader(bot))
+        return true;
     if (!IsAuthorized(bot, event))
     {
         DcRefuse(botAI, bot, "Not authorized to change corpse-run recovery");
         return false;
     }
-    Player* runOwner = DcLeaderSignal::FindRunOwner(bot);
-    if (runOwner ? runOwner != bot : !DcLeaderSignal::IsDungeonClearLeader(bot))
-        return true;
 
     std::string const param = event.getParam();
     if (param != "on" && param != "off")

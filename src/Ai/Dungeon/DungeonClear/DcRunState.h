@@ -17,6 +17,7 @@
 
 #include "G3D/Vector3.h"
 #include "ObjectGuid.h"
+#include "Position.h"
 #include "Timer.h"
 
 #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
@@ -184,6 +185,7 @@ struct DcRunState
 
     // The world tick also retains this episode until any abort is cleaned up.
     std::shared_ptr<DcCorpseRunEpisode> corpseRun;
+    std::vector<Position> corpseRunTrail; // dead puller's trail while a no-rezzer decision is pending
 
     // === raid boss stand-down (leader-owned, read cross-bot) ======================
     // The hysteresis state + per-tick memo behind DcBossStandDown::IsActive: while
