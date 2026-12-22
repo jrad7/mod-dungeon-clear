@@ -434,6 +434,9 @@ bool DcOffAction::Execute(Event event)
         return false;
     }
 
+    if (DcCorpseRun::QueueControl(event.getOwner(), "dc off"))
+        return true;
+
     // Non-leader followers have nothing to disable: their follow-tank trigger
     // deactivates on its own the instant the leader clears its enabled flag
     // (DungeonClearPartyTankValue then returns null), so they revert to

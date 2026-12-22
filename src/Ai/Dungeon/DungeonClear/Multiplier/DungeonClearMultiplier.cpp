@@ -21,6 +21,8 @@
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcCorpseRunDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEscapeLeap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFlightLeg.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFollowerLifecycle.h"
@@ -324,19 +326,18 @@ float DungeonClearMultiplier::GetValue(Action* action)
 
     std::string const& name = action->getName();
 
+    auto const recovery = DcCorpseRun::Inspect(bot);
+    if (recovery.involved)
+    {
+        // An attack can land between world snapshots and before Playerbots
+        // switches engines. Admit its reactive attack/chase, not a new pull.
+        bool const defending = recovery.engaged || bot->IsInCombat() || DcCombatFlag::IsEngaged(bot);
+        bool const attackOrMove = dynamic_cast<MovementAction*>(action) || dynamic_cast<AttackAction*>(action);
+        return DcCorpseRunDecision::BlocksAction(name, attackOrMove, defending) ? 0.0f : 1.0f;
+    }
+
     if (ConflictsWithHealerHold(bot, name))
         return 0.0f;
-
-    if (DcCorpseRun::Inspect(bot).involved)
-    {
-        if (name == "dungeon clear rez party" || name == "dungeon clear disable on death")
-            return 1.0f;
-        if (name.compare(0, 13, "dungeon clear") == 0 || dynamic_cast<MovementAction*>(action) ||
-            dynamic_cast<AttackAction*>(action) || name == "pull action" || name == "pull start")
-            return 0.0f;
-        // Keep ordinary non-movement recovery, especially drinking before a cast.
-        return 1.0f;
-    }
 
     if (float const clamp = RazorgorePossessionClamp(bot, name); clamp != 1.0f)
         return clamp;
@@ -550,7 +551,11 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
 
     std::string const& name = action->getName();
 
-    if (ConflictsWithHealerHold(bot, name))
+    bool const recovering = DcCorpseRun::Inspect(bot).involved;
+    if (recovering && DcCorpseRunDecision::BlocksAction(name, false, true))
+        return 0.0f;
+
+    if (!recovering && ConflictsWithHealerHold(bot, name))
         return 0.0f;
 
     // Threat lead, combat engine. The non-combat multiplier can only hold the
@@ -559,7 +564,7 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
     // touched a bot that was already in combat — the Pull Lab still caught a
     // mage's Frost Nova 0.9s after the tank's first hit with the non-combat
     // gate in place (lb-20261003-165604-1). Same rule, same exemptions.
-    if (IsDamagingAction(botAI, action, name) && DcLeaderSignal::ShouldHoldDpsDamage(bot) &&
+    if (!recovering && IsDamagingAction(botAI, action, name) && DcLeaderSignal::ShouldHoldDpsDamage(bot) &&
         !PeelsAMobOffTheParty(bot, botAI, action))
         return 0.0f;
 

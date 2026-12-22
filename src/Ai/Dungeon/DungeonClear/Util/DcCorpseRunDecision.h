@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "G3D/Vector3.h"
@@ -28,6 +29,16 @@ namespace DcCorpseRunDecision
         Advanced, ReleaseTimeout, GhostWalkTimeout, ReviveTimeout, MeetTimeout,
         EscortTimeout, RezTimeout
     };
+
+    inline constexpr bool BlocksAction(std::string_view name, bool attackOrMove, bool defending)
+    {
+        if (name == "dungeon clear rez party")
+            return false;
+        if (name.starts_with("dungeon clear") || name == "attack anything" ||
+            name == "pull start" || name == "pull action" || name == "reach pull")
+            return true;
+        return !defending && (attackOrMove || name == "dps assist" || name == "tank assist");
+    }
 
     struct Member
     {

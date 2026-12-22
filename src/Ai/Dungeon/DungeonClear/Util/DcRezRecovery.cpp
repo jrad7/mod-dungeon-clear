@@ -17,6 +17,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcCorpseRunDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
@@ -119,6 +120,9 @@ struct DcCorpseRunEpisode
     bool wrongInstance = false;
     bool engaged = false;
     bool paused = false;
+    bool stopRequested = false;
+    std::optional<bool> requestedPause;
+    std::optional<bool> requestedRecovery;
     std::vector<Position> trail;
     std::unordered_map<ObjectGuid, uint32> nextMove;
 };
@@ -1399,8 +1403,29 @@ namespace DcCorpseRun
             DcRunState* run = ai ? &DcRun::Of(ai) : nullptr;
             bool const owns = run && run->enabled && run->corpseRun == episode;
             Group* group = sGroupMgr->GetGroupByGUID(e.group.GetCounter());
+            bool const stop = e.stopRequested;
+            if (owns && !stop)
+            {
+                if (auto const selection = std::exchange(e.requestedRecovery, std::nullopt))
+                {
+                    DcSettings::SetOverride(e.owner, "CorpseRunRecovery", *selection);
+                    DcStatusPublisher::SendAddonMessage(ai, *selection ?
+                        "CHAT\tCorpse-run recovery selected for this run (requires post-combat resurrection)." :
+                        "CHAT\tCorpse-run recovery turned off for this run.");
+                }
+                if (auto const pause = std::exchange(e.requestedPause, std::nullopt))
+                {
+                    run->paused = *pause;
+                    run->pauseReason = *pause ? "paused at your request" : "";
+                    run->pausedDoor = ObjectGuid::Empty;
+                    DcStatusPublisher::SendAddonMessage(ai, *pause ?
+                        "CHAT\tDungeon clear paused." : "CHAT\tDungeon clear resumed.");
+                }
+            }
+            bool const cancelled = owns && !stop &&
+                (!DcSettings::GetBool(e.owner, "CorpseRunRecovery") || !DcSettings::GetBool(e.owner, "PostCombatRez"));
             Player* anchor = UpdateCorpseRun(group, owner,
-                owns && owner->GetGroup() == group ? run : nullptr, e, now);
+                owns && !stop && !cancelled && group && owner->GetGroup() == group ? run : nullptr, e, now);
             if (e.phase == Phase::Resume)
             {
                 run->corpseRun.reset();
@@ -1420,7 +1445,11 @@ namespace DcCorpseRun
                     p->GetMotionMaster()->GetCurrentMovementGeneratorType() == ESCORT_MOTION_TYPE)
                     DcMovement::StopBot(p, DcMovement::Stop::Hold);
 
-            if (owns)
+            if (cancelled)
+                run->corpseRun.reset();
+            else if (owns && stop)
+                DcActionShared::DisableDungeonClear(ai, "Dungeon clear disabled.", anchor);
+            else if (owns)
             {
                 DcActionShared::DisableDungeonClear(ai, std::string("Corpse-run recovery stopped (") +
                     ReasonName(e.abortReason) + ") \xe2\x80\x94 dungeon clear disabled. Type 'dc on' when ready to resume.",
@@ -1446,8 +1475,39 @@ namespace DcCorpseRun
             return {};
         std::lock_guard lock(episode->mutex);
         bool const active = Active(episode->phase);
-        return {active, active || episode->phase == Phase::Abort, episode->map, episode->instance,
+        return {active, active || episode->phase == Phase::Abort, episode->engaged, episode->map, episode->instance,
                 active ? PhaseName(episode->phase) : nullptr};
+    }
+
+    ObjectGuid ControlOwner(Player* issuer)
+    {
+        if (auto episode = FindEpisode(issuer); episode && issuer->GetGroup() &&
+            issuer->GetGroup()->GetGUID() == episode->group)
+            return episode->owner;
+        return ObjectGuid::Empty;
+    }
+
+    bool QueueControl(Player* issuer, std::string_view action, std::string_view param)
+    {
+        bool const stop = action == "dc off";
+        bool const pause = action == "dc pause";
+        bool const toggle = action == "dc corpserun" && (param == "on" || param == "off");
+        if ((!stop && !pause && !toggle) || !DcPlayerbotCompat::IsHumanControlled(issuer))
+            return false;
+        auto episode = FindEpisode(issuer);
+        if (!episode || !issuer->GetGroup() || issuer->GetGroup()->GetGUID() != episode->group ||
+            !issuer->GetGroup()->IsMember(issuer->GetGUID()))
+            return false;
+
+        std::lock_guard lock(episode->mutex);
+        if (stop)
+            episode->stopRequested = true;
+        else if (pause)
+            episode->requestedPause = param == "pause" ||
+                (param != "resume" && !episode->requestedPause.value_or(episode->paused));
+        else
+            episode->requestedRecovery = param == "on";
+        return true;
     }
 
     bool OwnsDeath(Player* bot)
@@ -1605,6 +1665,8 @@ namespace DcCorpseRun
 
         auto hold = [&]()
         {
+            if (!bot->isMoving() && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+                return false; // yield to ordinary food, drink and buffs
             DcMovement::StopBot(bot, DcMovement::Stop::Hold);
             return true;
         };
@@ -1680,10 +1742,7 @@ namespace DcCorpseRun
                 return hold();
         }
         else if (!rezzer && Near(bot, runner, meeting && !fallback ? MeetRadius : MeetRadius / 2))
-        {
-            hold();
-            return episode->phase != Phase::Rez; // yield to food, drink and buffs in the rez leg
-        }
+            return hold();
 
         if (!bot->movespline->Finalized() &&
             bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == ESCORT_MOTION_TYPE)

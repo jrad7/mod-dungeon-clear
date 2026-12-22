@@ -104,10 +104,15 @@ namespace
         // without one (it just reports the server defaults so the addon panel
         // can render anywhere); set/reset need an owner to attach the override
         // to and report an error when there's no tank in the group.
-        Player* leader = DcLeaderSignal::FindRunOwner(player);
-        if (!leader)
-            leader = DcLeaderSignal::FindLeaderTank(player);
-        ObjectGuid const owner = leader ? leader->GetGUID() : ObjectGuid::Empty;
+        ObjectGuid owner = DcCorpseRun::ControlOwner(player);
+        if (owner.IsEmpty())
+        {
+            Player* leader = DcLeaderSignal::FindRunOwner(player);
+            if (!leader)
+                leader = DcLeaderSignal::FindLeaderTank(player);
+            if (leader)
+                owner = leader->GetGUID();
+        }
 
         if (subCmd == "sync")
         {
@@ -216,9 +221,25 @@ public:
     // fell through to the default and logged
     // "CHAT: unknown message type 4294967295, lang: 4294967295" — once per
     // command, and constantly from the addon's status-poll heartbeat.
-    bool OnPlayerCanUseChat(Player* /*player*/, uint32 type, uint32 lang, std::string& msg, Group* /*group*/) override
+    bool OnPlayerCanUseChat(Player* player, uint32 type, uint32 lang, std::string& msg, Group* group) override
     {
-        return !IsDcAddonCommand(type, lang, msg);
+        if (IsDcAddonCommand(type, lang, msg))
+            return false;
+        if (lang == LANG_ADDON || !player || !group || group != player->GetGroup() || !DcModule::IsEnabled())
+            return true;
+
+        // The dead owner need not have a non-combat strategy tick to receive a
+        // party keyword. Consume a queued command once, instead of fanning it
+        // out to every surviving bot's chat trigger.
+        std::string_view const command = msg;
+        if (command == "dc off" || command == "dungeon clear off")
+            return !DcCorpseRun::QueueControl(player, "dc off");
+        if (command == "dc pause" || command == "dungeon clear pause")
+            return !DcCorpseRun::QueueControl(player, "dc pause");
+        constexpr std::string_view toggle = "dc corpserun ";
+        if (command.starts_with(toggle))
+            return !DcCorpseRun::QueueControl(player, "dc corpserun", command.substr(toggle.size()));
+        return true;
     }
 
     void OnPlayerBeforeSendChatMessage(Player* player, uint32& type, uint32& lang, std::string& msg) override
@@ -303,6 +324,7 @@ public:
         else if (subCmd == "skip")  action = "dc skip";
         else if (subCmd == "pause") action = "dc pause";
         else if (subCmd == "pull")  action = "dc pull";
+        else if (subCmd == "corpserun") action = "dc corpserun";
         else if (subCmd == "status") action = "dc status";
         else if (subCmd == "bosses") action = "dc bosses";
         else if (subCmd == "go")    action = "dc go";

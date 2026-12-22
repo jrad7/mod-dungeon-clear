@@ -16,6 +16,7 @@
 #include "Playerbots.h"
 #include "PlayerbotAI.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 
 namespace DungeonClearDispatch
 {
@@ -29,6 +30,8 @@ namespace DungeonClearDispatch
     {
         if (!issuer)
             return 0;
+        if (DcCorpseRun::QueueControl(issuer, action, param))
+            return 1;
 
         Player* leader = action == "dc corpserun" ? DcLeaderSignal::FindRunOwner(issuer) : nullptr;
         if (!leader)

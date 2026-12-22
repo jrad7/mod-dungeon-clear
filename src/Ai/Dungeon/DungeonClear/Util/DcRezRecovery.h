@@ -7,6 +7,7 @@
 #define _PLAYERBOT_DCREZRECOVERY_H
 
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -132,12 +133,16 @@ namespace DcCorpseRun
     {
         bool active = false;
         bool involved = false; // includes a latched abort until disable runs
+        bool engaged = false;
         uint32 map = 0;
         uint32 instance = 0;
         char const* phase = nullptr; // named active leg for the run owner's STATUS
     };
 
     Status Inspect(Player* bot);
+    // Group controls address the saved owner, even if its bot cannot run an engine.
+    ObjectGuid ControlOwner(Player* issuer);
+    bool QueueControl(Player* issuer, std::string_view action, std::string_view param = {});
     void Tick();
     // Return true for any dead member whose stock actions the episode owns.
     bool OwnsDeath(Player* bot);

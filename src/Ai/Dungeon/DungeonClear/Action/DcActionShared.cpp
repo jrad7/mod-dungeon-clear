@@ -355,7 +355,10 @@ namespace DcActionShared
         }
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + reason);
         if (corpseRunEnded)
+        {
+            DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tDungeon clear: off.");
             DcStatusPublisher::PushStatus(botAI, /*notifyObserver=*/ true);
+        }
         else
             botAI->DoSpecificAction("dc status", Event(), true);
 
