@@ -1828,7 +1828,11 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
         {
             PathGenerator gen(bot);
             if (!gen.CalculatePath(dx, dy, dz, /*forceDest*/ false) || gen.GetPathType() != PATHFIND_NORMAL)
+            {
+                DC_PULL_TRACE("[DC:{}] heal reposition: incomplete route to shortened approach -> holding",
+                              bot->GetName());
                 return false;
+            }
             if (!route(gen.GetPath()))
             {
                 G3D::Vector3 const patient(targetPos.GetPositionX(), targetPos.GetPositionY(), targetPos.GetPositionZ());
@@ -1842,15 +1846,18 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
                                                 patient.x, patient.y, patient.z + target->GetCollisionHeight(),
                                                 bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
                                                 VMAP::ModelIgnoreFlags::Nothing);
+                }, [&](auto const& p)
+                {
+                    PathGenerator shorter(bot);
+                    return shorter.CalculatePath(p.x, p.y, p.z, /*forceDest*/ false) &&
+                           shorter.GetPathType() == PATHFIND_NORMAL && route(shorter.GetPath());
                 });
                 if (!stop)
+                {
+                    DC_PULL_TRACE("[DC:{}] heal reposition: exposed approach and no safe casting stop -> holding",
+                                  bot->GetName());
                     return false;
-
-                // Don't assume the pathfinder takes the same way to the intermediate stop.
-                PathGenerator shorter(bot);
-                if (!shorter.CalculatePath(stop->x, stop->y, stop->z, /*forceDest*/ false) ||
-                    shorter.GetPathType() != PATHFIND_NORMAL || !route(shorter.GetPath()))
-                    return false;
+                }
                 dx = stop->x;
                 dy = stop->y;
                 dz = stop->z;

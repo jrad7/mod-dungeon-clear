@@ -270,14 +270,48 @@ TEST(DungeonClearHealRepositionTest, HealFromTheFirstClearBendBeforeThePack)
     std::vector<Vector3> const path{{0, 0, 0}, {3, 0, 0}, {6, 0, 0}, {6, 4, 0}, {6, 15, 0}};
     Vector3 const target(6, 20, 0), mob(6, 14, 0);
     ASSERT_TRUE(DcHealRoute::EntersAggro(path, mob, 5, 4, 50, clearSight));
-    auto const stop = DcHealRoute::EarlierStop(path, target, 20, [](Vector3 const& p) { return p.y > 0; });
+    auto const reachable = [&](Vector3 const& p)
+    {
+        return !DcHealRoute::EntersAggro({path[0], path[2], p}, mob, 5, 4, 50, clearSight);
+    };
+    auto const stop = DcHealRoute::EarlierStop(path, target, 20, [](Vector3 const& p) { return p.y > 0; }, reachable);
     ASSERT_TRUE(stop);
     EXPECT_FLOAT_EQ(stop->x, 6.0f);
     EXPECT_FLOAT_EQ(stop->y, 4.0f);
     EXPECT_FLOAT_EQ(stop->z, 0.0f);
     EXPECT_FALSE(DcHealRoute::EntersAggro({path[0], path[2], *stop}, mob, 5, 4, 50, clearSight));
     EXPECT_TRUE(DcHealRoute::EntersAggro({path[0], path[4], *stop}, mob, 5, 4, 50, clearSight));
-    EXPECT_FALSE(DcHealRoute::EarlierStop(path, target, 15, clearSight));
+    EXPECT_FALSE(DcHealRoute::EarlierStop(path, target, 15, clearSight, reachable));
+}
+
+TEST(DungeonClearHealRepositionTest, UnsafeShortcutDoesNotHideALaterSafeStop)
+{
+    std::vector<Vector3> const path{{0, 0, 0}, {3, 1, 0}, {4, 1, 0}, {5, 1, 0}};
+    Vector3 const mob(1, 3, 0);
+    auto const stop = DcHealRoute::EarlierStop(path, {6, 0, 0}, 10, clearSight, [&](Vector3 const& p)
+    {
+        Vector3 const bend = p.x == 3 ? mob : Vector3(1, 0, 0);
+        return !DcHealRoute::EntersAggro({path.front(), bend, p}, mob, 1, 4, 50, clearSight);
+    });
+    ASSERT_TRUE(stop);
+    EXPECT_FLOAT_EQ(stop->x, 4.0f);
+    EXPECT_FLOAT_EQ(stop->y, 1.0f);
+    EXPECT_FLOAT_EQ(stop->z, 0.0f);
+}
+
+TEST(DungeonClearHealRepositionTest, DoorwayAtEitherEdgeOfNoticeRange)
+{
+    for (float span : {5.0f, 6.0f})
+    {
+        std::vector<Vector3> const path{{-span, 0, 0}, {span, 0, 0}};
+        for (float side : {-1.0f, 1.0f})
+        {
+            EXPECT_TRUE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 5, 4, 50,
+                                                 [side](Vector3 const& p) { return side * p.x > 4.6f; }));
+            EXPECT_FALSE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 5, 4, 50,
+                                                  [side](Vector3 const& p) { return side * p.x >= 5.0f; }));
+        }
+    }
 }
 
 TEST(DungeonClearHealRepositionTest, GrazingContactBetweenWaypoints)

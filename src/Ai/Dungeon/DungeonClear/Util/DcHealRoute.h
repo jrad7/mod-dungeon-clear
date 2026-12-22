@@ -16,17 +16,18 @@
 namespace DcHealRoute
 {
     // If even the close-on-target route is blocked, we may only need to
-    // round the corner, not walk the whole way. The caller must still check
-    // the actual path to this shorter destination before moving.
-    template <typename CanStand>
+    // round the corner, not walk the whole way. The route to each shorter
+    // destination can differ from the original path, even at the first bend.
+    template <typename CanStand, typename CanReach>
     std::optional<G3D::Vector3> EarlierStop(std::vector<G3D::Vector3> const& path,
-                                           G3D::Vector3 const& target, float range, CanStand canStand)
+                                           G3D::Vector3 const& target, float range,
+                                           CanStand canStand, CanReach canReach)
     {
         for (std::size_t i = 1; i + 1 < path.size(); ++i)
         {
             auto const& point = path[i];
             if ((point - target).squaredLength() <= range * range &&
-                (point - path.front()).squaredLength() >= 1.0f && canStand(point))
+                (point - path.front()).squaredLength() >= 1.0f && canStand(point) && canReach(point))
                 return point;
         }
         return std::nullopt;
@@ -95,13 +96,26 @@ namespace DcHealRoute
             if (lo < hi)
             {
                 int const steps = std::max(1, int(std::ceil(delta.length() * (hi - lo))));
-                for (int j = 0; j < steps; ++j)
+                // Cover both clipped edges as well as the interior. A doorway
+                // can expose just the last fraction of a yard before we leave
+                // the radius. Stay inside the open interval, in walking order.
+                float const step = (hi - lo) / steps;
+                auto exposed = [&](float t)
                 {
-                    if (!visible(a + delta * (lo + (hi - lo) * ((j + 0.5f) / steps))))
+                    if (!visible(a + delta * t))
+                    {
                         leaving = false;
-                    else if (!leaving)
+                        return false;
+                    }
+                    return !leaving;
+                };
+                if (!inside(offset) && exposed(lo + step * 0.01f))
+                    return true;
+                for (int j = 0; j < steps; ++j)
+                    if (exposed(lo + step * (j + 0.5f)))
                         return true;
-                }
+                if (!inside(path[i] - mob) && exposed(hi - step * 0.01f))
+                    return true;
             }
             // The last point may be the only one at the inclusive Z limit.
             if (!inside(path[i] - mob) || !visible(path[i]))
