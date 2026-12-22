@@ -16,9 +16,22 @@
 #include "Playerbots.h"
 #include "PlayerbotAI.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 
 namespace DungeonClearDispatch
 {
+    // World-thread settings handlers must keep using the recorded owner while
+    // the runner is outdoors, even though the tank may no longer be alive.
+    inline ObjectGuid ActiveSettingsOwner(Player* issuer)
+    {
+        ObjectGuid const episodeOwner = DcCorpseRun::ControlOwner(issuer);
+        if (!episodeOwner.IsEmpty())
+            return episodeOwner;
+        if (Player* owner = DcLeaderSignal::FindRunOwner(issuer))
+            return owner->GetGUID();
+        return ObjectGuid::Empty;
+    }
+
     // Dispatch "dc <sub>" to the issuer's group's elected leader tank — the
     // single bot that owns the run for the whole party or raid (see
     // DcLeaderSignal::FindLeaderTank). All DC state lives on the leader, so
@@ -29,8 +42,12 @@ namespace DungeonClearDispatch
     {
         if (!issuer)
             return 0;
+        if (DcCorpseRun::QueueControl(issuer, action, param))
+            return 1;
 
-        Player* leader = DcLeaderSignal::FindLeaderTank(issuer);
+        Player* leader = action == "dc corpserun" ? DcLeaderSignal::FindRunOwner(issuer) : nullptr;
+        if (!leader)
+            leader = DcLeaderSignal::FindLeaderTank(issuer);
         if (!leader)
             return 0;
 

@@ -123,13 +123,13 @@ namespace
             return true;
         }
 
-        // Resolve the run owner (leader tank) so we can surface per-run overrides.
-        // Empty when the issuer isn't in a DC run — then only conf/defaults show.
-        Player* leader = DcLeaderSignal::FindLeaderTank(issuer);
-        ObjectGuid const runOwner = leader ? leader->GetGUID() : ObjectGuid::Empty;
+        ObjectGuid runOwner = DungeonClearDispatch::ActiveSettingsOwner(issuer);
+        if (runOwner.IsEmpty())
+            if (Player* leader = DcLeaderSignal::FindLeaderTank(issuer))
+                runOwner = leader->GetGUID(); // older settings allow preselection
 
         handler->SendSysMessage(
-            "DungeonClear config (effective values; * = addon override, H = heroic default):");
+            "DungeonClear config (effective values; * = party override, H = heroic default):");
         for (DcSettingDef const& d : kDcSettings)
         {
             // confVal reads with no owner, so it never picks up the heroic layer:
@@ -361,6 +361,7 @@ public:
             { "skip",   HandleSkip,   SEC_PLAYER, Console::No },
             { "pause",  HandlePause,  SEC_PLAYER, Console::No },
             { "pull",   HandlePull,   SEC_PLAYER, Console::No },
+            { "corpserun", HandleCorpseRun, SEC_PLAYER, Console::No },
             { "status", HandleStatus, SEC_PLAYER, Console::No },
             { "bosses", HandleBosses, SEC_PLAYER, Console::No },
             { "go",     HandleGo,     SEC_PLAYER, Console::No },
@@ -384,6 +385,7 @@ public:
     static bool HandleSkip(ChatHandler* handler)   { return RunDcCommand(handler, "dc skip"); }
     static bool HandlePause(ChatHandler* handler)  { return RunDcCommand(handler, "dc pause"); }
     static bool HandlePull(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc pull", param ? *param : ""); }
+    static bool HandleCorpseRun(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc corpserun", param ? *param : ""); }
     static bool HandleStatus(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc status", param ? *param : ""); }
     static bool HandleBosses(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc bosses", param ? *param : ""); }
     static bool HandleGo(ChatHandler* handler, Tail targetBoss) { return RunDcCommand(handler, "dc go", std::string(targetBoss)); }

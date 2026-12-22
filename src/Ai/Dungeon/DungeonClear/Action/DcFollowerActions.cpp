@@ -2255,6 +2255,8 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
     // tick): confirm this bot is still the elected rezzer and resolve the
     // target member kernel-index -> GUID -> Player at execution time.
     DcRezRecovery::Plan const plan = DcRezRecovery::Evaluate(bot);
+    if (plan.corpseRunMovement)
+        return DcCorpseRun::MoveSurvivor(bot);
     // PairedTargetFor resolves the corpse THIS bot is assigned: the single
     // election's target everywhere, or this bot's parallel pair on a raid run
     // (each paired rezzer walks to its own body). Empty = not a rezzer.

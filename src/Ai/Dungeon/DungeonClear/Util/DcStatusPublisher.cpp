@@ -4,6 +4,7 @@
  */
 
 #include "DcStatusPublisher.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 
 #include "DungeonClearUtil.h"   // DcTargeting::GetInstanceScript (until DcTargeting moves)
@@ -243,8 +244,15 @@ std::string DcStatusPublisher::BuildStatusPayload(PlayerbotAI* botAI)
     uint32 const pullDecision = static_cast<uint32>(pull.decision);
     uint32 const pullPhase = static_cast<uint32>(pull.phase);
     std::string const bossName = next.has_value() ? next->name : "the boss";
+    auto const corpseRun = enabled ? DcCorpseRun::Inspect(bot) : DcCorpseRun::Status{};
 
-    if (enabled && paused)
+    if (corpseRun.phase && !paused)
+    {
+        stateStr = std::string("corpse_run_") + corpseRun.phase;
+        detail = "Resurrection recovery: ";
+        detail += corpseRun.phase;
+    }
+    else if (enabled && paused)
     {
         // Paused takes precedence over every running sub-state — the addon
         // paints this state yellow. `enabled` stays 1 so the addon can see the
@@ -472,16 +480,18 @@ std::string DcStatusPublisher::BuildStatusPayload(PlayerbotAI* botAI)
              // Dynamic sub-label.
              // Appended last so older addons ignore it.
              << pullDecision;
-
     return addonMsg.str();
 }
-void DcStatusPublisher::PushStatus(PlayerbotAI* botAI)
+void DcStatusPublisher::PushStatus(PlayerbotAI* botAI, bool notifyObserver)
 {
     if (!botAI)
         return;
 
     std::string payload = BuildStatusPayload(botAI);
     SendAddonMessage(botAI, payload);
+
+    if (notifyObserver && botAI->GetBot() && g_dcStatusObserver)
+        g_dcStatusObserver(botAI->GetBot()->GetGUID(), payload);
 
     // Keep the change-detector's STATUS snapshot in lock-step with an explicit
     // push so it doesn't re-emit the identical payload on the very next pass.
@@ -579,7 +589,7 @@ void DcStatusPublisher::TickStatusPushes(uint32 diff)
         // the emit avoids flickering the panel back to the just-killed boss; the
         // correct frame goes out once the value resettles. The boss-list emit below
         // is intentionally NOT gated, so the kill still updates the roster at once.
-        bool const staleDeadBoss = NextBossAlreadyDead(botAI);
+        bool const staleDeadBoss = !DcCorpseRun::Inspect(bot).active && NextBossAlreadyDead(botAI);
 
         bool emitStatus = false;
         bool emitBosses = false;

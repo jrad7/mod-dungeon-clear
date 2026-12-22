@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 #include <unordered_map>
@@ -16,6 +17,7 @@
 
 #include "G3D/Vector3.h"
 #include "ObjectGuid.h"
+#include "Position.h"
 #include "Timer.h"
 
 #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
@@ -69,6 +71,8 @@ struct DcTestExtra
     std::string value;
     bool numeric = false;
 };
+
+struct DcCorpseRunEpisode;
 
 struct DcRunState
 {
@@ -178,6 +182,10 @@ struct DcRunState
     // DcRezDecision.h); 0 = the spell is castable. Cleared the moment the block
     // lifts, so a boss mid-reset gets a fresh wait rather than a stale verdict.
     uint32 rezBlockedSinceMs    = 0;
+
+    // The world tick also retains this episode until any abort is cleaned up.
+    std::shared_ptr<DcCorpseRunEpisode> corpseRun;
+    std::vector<Position> corpseRunTrail; // dead puller's trail until restoration or managed return
 
     // === raid boss stand-down (leader-owned, read cross-bot) ======================
     // The hysteresis state + per-tick memo behind DcBossStandDown::IsActive: while

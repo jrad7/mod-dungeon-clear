@@ -9,6 +9,7 @@
 #include "DungeonClearMath.h"
 #include "DungeonClearTuning.h"
 #include "DcLeaderElection.h"
+#include "DcMapScope.h"
 #include "DcZoneLine.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
@@ -130,8 +131,7 @@ namespace
     // instance id is 0 — still separate by map.
     inline uint64 LeaderCacheMapKey(Player* reference)
     {
-        return (static_cast<uint64>(reference->GetMapId()) << 32) |
-               static_cast<uint64>(reference->GetInstanceId());
+        return DcMapScope::InstanceKey(reference->GetMapId(), reference->GetInstanceId());
     }
 
     std::map<std::pair<uint64, uint64>, LeaderCacheEntry> g_leaderCache;
@@ -154,9 +154,7 @@ namespace
         if (guid.IsEmpty())
             return nullptr;
         Player* leader = ObjectAccessor::FindPlayer(guid);
-        if (!leader || !leader->IsAlive())
-            return nullptr;
-        if (leader->GetMap() != reference->GetMap())
+        if (!DcMapScope::Contains(reference->FindMap(), leader) || !leader->IsAlive())
             return nullptr;
         if (leader->GetGroup() != group)
             return nullptr;
@@ -303,7 +301,8 @@ namespace
 
 Player* DcLeaderSignal::FindLeaderTank(Player* reference)
 {
-    if (!reference)
+    Map const* map = reference ? reference->FindMap() : nullptr;
+    if (!DcMapScope::Contains(map, reference))
         return nullptr;
 
     Group* group = reference->GetGroup();
@@ -359,19 +358,23 @@ Player* DcLeaderSignal::FindLeaderTank(Player* reference)
     // is never a candidate. The rule itself is DcLeaderElection::Elect; its
     // run-owner rule relies on DcOnAction keeping one run per map.
     //
-    // Which tank is the main tank is mod-playerbots' call, so ask it instead of
-    // keeping a second copy of its rule.
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    // Without a marked tank, election already falls back to the first local
+    // candidate. The stock helper additionally scans remote players for its
+    // fallback, which is unnecessary when they cannot lead this instance.
+    ObjectGuid mainTankGuid;
+    for (auto const& slot : group->GetMemberSlots())
+        if (slot.flags & MEMBER_FLAG_MAINTANK)
+        {
+            mainTankGuid = slot.guid;
+            break;
+        }
 
     std::vector<Player*> members;
     std::vector<DcLeaderElection::Candidate> candidates;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || !member->IsAlive())
-            continue;
-        // Same Map OBJECT, not merely the same map id — see ValidateCachedLeader.
-        if (member->GetMap() != reference->GetMap())
+        if (!DcMapScope::Contains(map, member) || !member->IsAlive())
             continue;
         if (!PlayerbotAI::IsTank(member))
             continue;
@@ -411,6 +414,10 @@ bool DcLeaderSignal::IsDungeonClearLeader(Player* bot)
 }
 Player* DcLeaderSignal::FindRunOwner(Player* bot)
 {
+    Map const* map = bot ? bot->FindMap() : nullptr;
+    if (!DcMapScope::Contains(map, bot))
+        return nullptr;
+
     auto owns = [](Player* p) -> bool
     {
         if (!p)
@@ -425,9 +432,6 @@ Player* DcLeaderSignal::FindRunOwner(Player* bot)
         if (owns(leader))
             return leader;
 
-    if (!bot)
-        return nullptr;
-
     Group* group = bot->GetGroup();
     if (!group)
         return owns(bot) ? bot : nullptr;
@@ -435,7 +439,7 @@ Player* DcLeaderSignal::FindRunOwner(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member->GetMapId() != bot->GetMapId())
+        if (!DcMapScope::Contains(map, member))
             continue;
         if (owns(member))
             return member;

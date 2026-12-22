@@ -2921,11 +2921,16 @@ namespace
 
 bool DungeonClearDisableOnDeathAction::Execute(Event /*event*/)
 {
+    if (DcCorpseRun::Inspect(bot).involved)
+        return false; // abort cleanup belongs to the world tick
+
     // Re-evaluate for the disable REASON (the kernel is deterministic, so this
     // matches the verdict the trigger fired on). The funnel is untouched — only
     // the message says why recovery wasn't attempted / gave up.
     DcRezRecovery::Plan const plan = bot ? DcRezRecovery::Evaluate(bot)
                                          : DcRezRecovery::Plan{};
+    if (plan.verdict.outcome == DcRezDecision::Outcome::Hold && DcCorpseRun::Inspect(bot).involved)
+        return false;
     std::string const& deadName = plan.deadName;
 
     // RAID WIPE -> entrance regroup, not a disable: revive the raid at the

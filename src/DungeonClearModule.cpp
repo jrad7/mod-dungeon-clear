@@ -98,6 +98,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/Events/BlackrockDepthsLyceum.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStratTrapAlley.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFirstContact.h"
@@ -616,6 +617,10 @@ public:
         // Ahead of the gate for the queue fills' reason: what it holds — pets it
         // put passive — it must hand back when the module goes off.
         DcLyceum::Tick(diff, DcModule::IsEnabled());
+
+        // The corpse runner and the engaged survivors may be on different
+        // map threads; neither bot engine owns the deadline or abort cleanup.
+        DcCorpseRun::Tick();
 
         if (!DcModule::IsEnabled())
             return;

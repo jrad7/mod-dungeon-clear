@@ -47,6 +47,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMapScope.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
@@ -269,15 +270,20 @@ namespace DcActionShared
     {
         AiObjectContext* ctx = botAI->GetAiObjectContext();
         Player* bot = botAI->GetBot();
+        bool const corpseRunEnded = DcRun::Of(ctx).corpseRun != nullptr;
+        bool const present = bot && bot->IsInWorld() && !bot->IsBeingTeleported();
         // One reset clears the whole run-level state — enabled flag, the pause
         // cluster (paused / reason / auto-paused door), the selected-boss override,
         // and the two leader-fight latches (leader-combat-since / party-engaged) —
         // in lockstep. See DcRunState. The pull preference/bool + daze revoke below
         // are deliberately separate (their pre-run lifetime differs).
+        if (bot && DcRun::Of(ctx).enabled)
+            DcSettings::ResetOverride(bot->GetGUID(), "CorpseRunRecovery");
         DcRun::Of(ctx).Reset();
         if (bot)
-        {
             DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
+        if (bot && !corpseRunEnded) // managed recovery cleans its retained instance on the world tick
+        {
             // Post-purge target bars are the other piece of run state kept OUTSIDE
             // the bot — keyed by instance id, which the server reuses — so a bar
             // left standing would silently follow the next run into the same
@@ -333,14 +339,21 @@ namespace DcActionShared
                     p->UpdateSpeed(MOVE_RUN, /*forced*/ true);
             };
             unboost(bot);
+            Map const* map = bot->FindMap();
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* member = ref->GetSource(); member && member != bot &&
-                                                           member->GetMapId() == bot->GetMapId())
+                    if (Player* member = ref->GetSource(); member != bot && DcMapScope::Contains(map, member))
                         unboost(member);
         }
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + reason);
-        botAI->DoSpecificAction("dc status", Event(), true);
+        if (corpseRunEnded)
+        {
+            DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tDungeon clear: off.");
+            if (present)
+                DcStatusPublisher::PushStatus(botAI, /*notifyObserver=*/ true);
+        }
+        else
+            botAI->DoSpecificAction("dc status", Event(), true);
 
         // Run-end observer for the `.dc test` harness — cheap GUID compare,
         // no-op unless this leader is the monitored test run's tank.

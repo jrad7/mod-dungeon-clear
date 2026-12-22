@@ -65,6 +65,7 @@ public:
         creators["dc skip"] = &DungeonClearActionContext::dc_skip;
         creators["dc pause"] = &DungeonClearActionContext::dc_pause;
         creators["dc pull"] = &DungeonClearActionContext::dc_pull;
+        creators["dc corpserun"] = &DungeonClearActionContext::dc_corpserun;
         creators["dc status"] = &DungeonClearActionContext::dc_status;
         creators["dc bosses"] = &DungeonClearActionContext::dc_bosses;
         creators["dc wing"] = &DungeonClearActionContext::dc_wing;
@@ -86,6 +87,12 @@ public:
         // is off or the bot is outside an instance. Last-registration-wins, so
         // this replaces the playerbots creator for every bot of this class.
         creators["auto release"] = &DungeonClearActionContext::auto_release;
+        creators["find corpse"] = &DungeonClearActionContext::find_corpse;
+        creators["spirit healer"] = &DungeonClearActionContext::guard_corpse<SpiritHealerAction>;
+        creators["revive from corpse"] = &DungeonClearActionContext::guard_corpse<ReviveFromCorpseAction>;
+        creators["repop"] = &DungeonClearActionContext::guard_corpse<RepopAction>;
+        creators["release"] = &DungeonClearActionContext::guard_corpse<ReleaseSpiritAction>;
+        creators["self resurrect"] = &DungeonClearActionContext::guard_corpse<SelfResurrectAction>;
     }
 
 private:
@@ -136,6 +143,7 @@ private:
     static Action* dc_skip(PlayerbotAI* ai) { return new DcSkipAction(ai); }
     static Action* dc_pause(PlayerbotAI* ai) { return new DcPauseAction(ai); }
     static Action* dc_pull(PlayerbotAI* ai) { return new DcPullAction(ai); }
+    static Action* dc_corpserun(PlayerbotAI* ai) { return new DcCorpseRunAction(ai); }
     static Action* dc_status(PlayerbotAI* ai) { return new DcStatusAction(ai); }
     static Action* dc_bosses(PlayerbotAI* ai) { return new DcBossesAction(ai); }
     static Action* dc_wing(PlayerbotAI* ai) { return new DcWingAction(ai); }
@@ -143,6 +151,9 @@ private:
 
     static Action* better_loot_roll(PlayerbotAI* ai) { return new DungeonClearBetterLootRollAction(ai); }
     static Action* auto_release(PlayerbotAI* ai) { return new DungeonClearStayDeadAction(ai); }
+    static Action* find_corpse(PlayerbotAI* ai) { return new DcFindCorpseAction(ai); }
+    template <class Base>
+    static Action* guard_corpse(PlayerbotAI* ai) { return new DcGuardCorpseAction<Base>(ai); }
 };
 
 #endif

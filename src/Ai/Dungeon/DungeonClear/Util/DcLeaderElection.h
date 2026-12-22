@@ -17,18 +17,15 @@ namespace DcLeaderElection
     struct Candidate
     {
         bool runOwner = false;  // its own DcRunState is enabled
-        bool mainTank = false;  // it is the tank PlayerbotAI::GetMainTankGuid names
+        bool mainTank = false;  // it has the group's Main Tank flag
     };
 
     // Index of the leader in `candidates`, or -1 when there is none.
     //
-    // The leader is mod-playerbots' main tank, so the playerbots raid strategies
-    // and dungeon clear agree on who tanks first: the member GetMainTankGuid
-    // names (the Main Tank flag, else the first living tank in group order).
-    // GetMainTankGuid can name a real player, a dead or non-tank member (a
-    // flagged Main Tank is not checked) or one on another map, which dungeon
-    // clear cannot lead with; the first candidate, in the same group order,
-    // leads then.
+    // Prefer the group's marked Main Tank when it is a local candidate.
+    // Otherwise, the first eligible tank in group order leads. This gives
+    // the same result as ranking only local candidates by the stock selection
+    // without inspecting living tanks in other instances.
     //
     // A tank that holds a run wins over both: the run lives on the bot `dc on`
     // reached, and a new election mid-run would hand the lead to a tank with no

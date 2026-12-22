@@ -461,6 +461,7 @@ void DungeonClearStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // from the engine "dungeon clear pull" trigger to avoid a creator collision:
     // "dungeon clear pull keyword" listens for the chat phrase "dungeon clear pull".
     triggers.push_back(new TriggerNode("dc pull",                  { NextAction("dc pull", chatRel) }));
+    triggers.push_back(new TriggerNode("dc corpserun",             { NextAction("dc corpserun", chatRel) }));
     triggers.push_back(new TriggerNode("dungeon clear pull keyword", { NextAction("dc pull", chatRel) }));
     triggers.push_back(new TriggerNode("dc status",         { NextAction("dc status", chatRel) }));
     triggers.push_back(new TriggerNode("dc bosses",         { NextAction("dc bosses", chatRel) }));

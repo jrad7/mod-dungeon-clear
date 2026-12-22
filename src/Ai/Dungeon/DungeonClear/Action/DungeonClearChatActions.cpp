@@ -25,7 +25,9 @@
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMapScope.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
@@ -433,6 +435,9 @@ bool DcOffAction::Execute(Event event)
         return false;
     }
 
+    if (DcCorpseRun::QueueControl(event.getOwner(), "dc off"))
+        return true;
+
     // Non-leader followers have nothing to disable: their follow-tank trigger
     // deactivates on its own the instant the leader clears its enabled flag
     // (DungeonClearPartyTankValue then returns null), so they revert to
@@ -534,16 +539,13 @@ bool DcSkipAction::Execute(Event event)
     context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
     std::optional<DungeonBossInfo> after = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
 
-    if (after.has_value())
+    if (!after)
     {
-        DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". Heading to " + after->name + ".");
+        DcActionShared::DisableDungeonClear(botAI,
+            "Skipped " + current->name + ". No bosses left \xe2\x80\x94 disabling.");
+        return true;
     }
-    else
-    {
-        DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". No bosses left \xe2\x80\x94 disabling.");
-        DcRun::Of(context).enabled = false;
-        DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
-    }
+    DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". Heading to " + after->name + ".");
 
     // Trigger instant status addon message update
     botAI->DoSpecificAction("dc status", event, true);
@@ -1360,6 +1362,39 @@ bool DcResumeOnDoorOpenedAction::Execute(Event event)
     DcStatusPublisher::SendAddonMessage(
         botAI, "CHAT\tDoor opened \xe2\x80\x94 resuming. Heading to " + target + ".");
     botAI->DoSpecificAction("dc status", event, true);
+    return true;
+}
+
+bool DcCorpseRunAction::Execute(Event event)
+{
+    // Party-chat keywords can be delivered to bots in another instance.
+    if (!DcMapScope::Contains(bot->FindMap(), event.getOwner()))
+        return true;
+    Player* runOwner = DcLeaderSignal::FindRunOwner(bot);
+    if (runOwner ? runOwner != bot : !DcLeaderSignal::IsDungeonClearLeader(bot))
+        return true;
+    if (!IsAuthorized(bot, event))
+    {
+        DcRefuse(botAI, bot, "Not authorized to change corpse-run recovery");
+        return false;
+    }
+    if (!runOwner)
+    {
+        DcRefuse(botAI, bot, "Start dungeon clear before changing corpse-run recovery.");
+        return false;
+    }
+
+    std::string const param = event.getParam();
+    if (param != "on" && param != "off")
+    {
+        DcRefuse(botAI, bot, "Usage: dc corpserun on|off");
+        return false;
+    }
+
+    DcSettings::SetOverride(bot->GetGUID(), "CorpseRunRecovery", param == "on");
+    DcStatusPublisher::SendAddonMessage(botAI, param == "on" ?
+        "CHAT\tCorpse-run recovery selected for this run (requires post-combat resurrection)." :
+        "CHAT\tCorpse-run recovery turned off for this run.");
     return true;
 }
 
