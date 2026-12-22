@@ -14,6 +14,7 @@
 
 class AiObjectContext;
 class Player;
+class PlayerbotAI;
 class Unit;
 struct Position;
 
@@ -127,6 +128,25 @@ namespace DcPatrolIntercept
         return x * x + y * y + z * z <= reach * reach;
     }
 
+    struct FightFootprint
+    {
+        Point target, camp;
+        float spread = 0.f;
+
+        void IncludeMember(Point at)
+        {
+            float const distanceSquared = DistanceSquared(target, at);
+            if (distanceSquared > spread * spread)
+                spread = std::sqrt(distanceSquared);
+        }
+
+        bool MightReach(Point from, Point to, float reach) const
+        {
+            return DcPatrolIntercept::MightReach(from, to, target, reach + spread) ||
+                   DcPatrolIntercept::MightReach(from, to, camp, reach);
+        }
+    };
+
     enum class ProbeScope { SafetyOnly, InterceptAndSafety };
 
     inline ProbeScope Scope(bool moving, bool waypoint, bool partOfPack, bool trackedPatrol)
@@ -230,6 +250,7 @@ namespace DcPatrolIntercept
     };
 
     bool TryHold(Player* bot, AiObjectContext* context, Unit* pending, Position const* camp = nullptr);
+    bool TryHoldApproach(Player* bot, AiObjectContext* context, PlayerbotAI* botAI);
     void OnEnterCombat(Player* member);
 }
 

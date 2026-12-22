@@ -913,8 +913,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             }
             if (toTrash > commitRange && !roomLane)
             {
-                if (DcPatrolIntercept::TryHold(bot, context, trash))
-                    return true;
+                ObjectGuid const targetGuid = trash->GetGUID();
                 // Room-wide-aggro pre-clear (RoomAggroRegistry): the pull is aimed
                 // at a ROOM mob near a flagged boss, not a corridor pack. Yielding
                 // to Advance here would glide the tank toward the BOSS and wake it
@@ -930,12 +929,17 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     if (std::optional<Position> ahead = DcPullPlanner::ComputeSafeCamp(
                             botAI, trash, sb, sr, md, clr, drg))
                     {
-                        if (!pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
-                                                   camp.GetExactDist2d(trash))
-                            pull.PublishCamp(*ahead, now);
+                        bool const adopt = !pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
+                                                            camp.GetExactDist2d(trash);
+                        if (DcPatrolIntercept::TryHold(bot, context, trash, adopt ? &*ahead : &camp))
+                            return true;
+                        if (adopt)
+                            pull.PublishCamp(*ahead, now, targetGuid);
                         else
-                            pull.TouchCampOwnership(now);
+                            pull.TouchCampOwnership(now, targetGuid);
                     }
+                    else if (DcPatrolIntercept::TryHold(bot, context, trash))
+                        return true;
                     // Walk to the room trash, skirting the boss's aggro sphere if
                     // the direct line clips it (RoomAggroSkirtPoint) — the same
                     // detour EngageDirect applies, so the pull-idle approach can't
@@ -999,7 +1003,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                         return false;
                     }
                     if (!DungeonClearMath::ShouldKeepAvoidDetour(
-                            now, toTrash, DC_PULL_AVOID_STALL_MS,
+                            getMSTime(), toTrash, DC_PULL_AVOID_STALL_MS,
                             DC_PULL_AVOID_PROGRESS_YD, pull.avoidSinceMs,
                             pull.avoidBestDist))
                     {
@@ -1042,9 +1046,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     // "no change" is still an ownership decision (TouchCampOwnership),
                     // and Advance's scout-trailing must not wrestle the camp meanwhile
                     // (see campPublishedMs / DC_CAMP_PUBLISH_FRESH_MS).
-                    if (!pull.HasCamp() || candToTrash + 3.0f < camp.GetExactDist2d(trash))
+                    bool const adopt = !pull.HasCamp() || candToTrash + 3.0f < camp.GetExactDist2d(trash);
+                    if (DcPatrolIntercept::TryHold(bot, context, trash, adopt ? &*ahead : &camp))
+                        return true;
+                    if (adopt)
                     {
-                        pull.PublishCamp(*ahead, now);
+                        pull.PublishCamp(*ahead, now, targetGuid);
                         DC_PULL_DEBUG("[DC:{}] pull idle: target {} at {:.1f}yd > start "
                                       "range {:.1f} -> party advances to camp "
                                       "({:.1f},{:.1f},{:.1f}) {:.1f}yd from pack while "
@@ -1056,8 +1063,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                         return driveBystanderDetour();
                     }
                     // Hysteresis kept the old camp: still assert ownership this tick.
-                    pull.TouchCampOwnership(now);
+                    pull.TouchCampOwnership(now, targetGuid);
                 }
+                else if (DcPatrolIntercept::TryHold(bot, context, trash))
+                    return true;
                 DC_PULL_TRACE("[DC:{}] pull idle: target {} at {:.1f}yd > start range "
                               "{:.1f} -> glide closer before committing",
                               bot->GetName(), trash->GetGUID().ToString(), toTrash,

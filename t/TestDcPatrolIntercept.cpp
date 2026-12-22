@@ -4,7 +4,9 @@
  */
 
 #include "Spline.h"
+#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPatrolIntercept.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include <gtest/gtest.h>
 
 namespace
@@ -83,6 +85,39 @@ namespace
         EXPECT_TRUE(MightReach(origin, origin, stand, 5.f));
         EXPECT_FALSE(MightReach(origin, origin, stand, 4.99f));
         EXPECT_TRUE(MightReach({-10, 0, 0}, {10, 0, 0}, stand, 4.f));
+    }
+
+    TEST(DcPatrolIntercept, ProspectiveCampFindsCampOnlyContactWithoutReusingAnUnrelatedCamp)
+    {
+        DcPullContext pull;
+        ObjectGuid const target = ObjectGuid::Create<HighGuid::Unit>(100, 1);
+        ObjectGuid const other = ObjectGuid::Create<HighGuid::Unit>(100, 2);
+        pull.PublishCamp(Position{25, 0, 0}, 100, target);
+        Point const from{25, -10, 0}, to{25, 10, 0};
+        auto const footprint = [&](ObjectGuid guid, uint32 at)
+        {
+            Point const camp = pull.HasProspectiveCampFor(guid, at)
+                ? Point{pull.camp.GetPositionX(), pull.camp.GetPositionY(), pull.camp.GetPositionZ()}
+                : Point{-30, 0, 0};
+            return FightFootprint{{0, 0, 0}, camp};
+        };
+        EXPECT_TRUE(footprint(target, 101).MightReach(from, to, 5.f));
+        EXPECT_FALSE(footprint(other, 101).MightReach(from, to, 5.f));
+        EXPECT_FALSE(footprint(target, 100 + DC_CAMP_PUBLISH_FRESH_MS).MightReach(from, to, 5.f));
+        pull.PublishCamp(Position{25, 0, 0}, 102);
+        EXPECT_FALSE(footprint(target, 103).MightReach(from, to, 5.f));
+    }
+
+    TEST(DcPatrolIntercept, CalledFormationMemberBeyondTwelveYardsExtendsTheForecast)
+    {
+        FightFootprint footprint{{0, 0, 0}, {-10, 0, 0}};
+        Point const from{30, -5, 0}, to{30, 5, 0};
+        EXPECT_FALSE(footprint.MightReach(from, to, 20.f));
+
+        Point const member{15, 0, 0};
+        footprint.IncludeMember(member);
+        ASSERT_TRUE(footprint.MightReach(from, to, 20.f));
+        EXPECT_TRUE(ReachInterval(from, to, member, 20.f, 6.f));
     }
 
     TEST(DcPatrolIntercept, StandSafetyChecksContactAfter32Segments)
@@ -183,6 +218,26 @@ namespace
         Point const upstairs{hostile.x, hostile.y, hostile.z + 10.0f};
         EXPECT_FALSE(ThreatensStand(upstairs, upstairs, stand, 0, 0, WaitLimitMs));
         EXPECT_FALSE(ThreatensStand({50, -812.90f, 19.77f}, here, stand, 6600, 5000, WaitLimitMs));
+    }
+
+    TEST(DcPatrolIntercept, HoldingDoesNotExhaustAnActiveDetourStallBudget)
+    {
+        std::uint32_t lastProgress = 1000;
+        float best = 40.f;
+        uint32 const holdAt = lastProgress + DC_PULL_AVOID_STALL_MS - 1;
+        ASSERT_TRUE(DungeonClearMath::ShouldKeepAvoidDetour(
+            holdAt, 40.f, DC_PULL_AVOID_STALL_MS, DC_PULL_AVOID_PROGRESS_YD, lastProgress, best));
+
+        State wait;
+        ASSERT_TRUE(wait.Update(holdAt, 99, {0, 0, 0}, 42));
+        uint32 const resume = holdAt + 6000;
+        auto const heldFor = wait.End(resume);
+        ASSERT_TRUE(heldFor);
+        CreditClock(lastProgress, resume, *heldFor);
+        EXPECT_TRUE(DungeonClearMath::ShouldKeepAvoidDetour(
+            resume, 40.f, DC_PULL_AVOID_STALL_MS, DC_PULL_AVOID_PROGRESS_YD, lastProgress, best));
+        EXPECT_FALSE(DungeonClearMath::ShouldKeepAvoidDetour(
+            resume + 1, 40.f, DC_PULL_AVOID_STALL_MS, DC_PULL_AVOID_PROGRESS_YD, lastProgress, best));
     }
 
     TEST(DcPatrolIntercept, LateReleaseCreditsOnlyTheWaitBudget)

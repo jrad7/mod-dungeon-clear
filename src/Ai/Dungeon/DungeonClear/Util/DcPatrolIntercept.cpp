@@ -8,6 +8,7 @@
 #include <array>
 
 #include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
+#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
@@ -111,9 +112,18 @@ namespace
                 initiator.HasGroupFlag(static_cast<std::uint16_t>(GroupAIFlags::GROUP_AI_FLAG_MEMBER_ASSIST_LEADER)),
                 initiator.HasGroupFlag(static_cast<std::uint16_t>(GroupAIFlags::GROUP_AI_FLAG_LEADER_ASSIST_MEMBER)));
         }();
+        auto const assists = [&](Creature const* member)
+        {
+            return member != &target && member->IsAlive() && !member->GetVictim() &&
+                   member->IsValidAttackTarget(&tank);
+        };
+        FightFootprint footprint{At(target), At(camp)};
+        if (callsPack)
+            for (auto const& [member, info] : pack->GetMembers())
+                if (assists(member))
+                    footprint.IncludeMember(At(*member));
+
         int const waitMs = static_cast<int>(remaining);
-        Point const fightAt = At(target), campAt = At(camp);
-        constexpr float formationRange = 12.0f;
         auto inspect = [&](Creature* patrol)
         {
             bool const moving = !patrol->movespline->Finalized();
@@ -122,8 +132,8 @@ namespace
                 !patrol->IsHostileTo(&tank) || !patrol->HasReactState(REACT_AGGRESSIVE) || patrol->IsNeutralToAll() ||
                 patrol->IsMoveInLineOfSightDisabled() || patrol->IsImmuneToPC())
                 return false;
-            bool const partOfPack = patrol == &target || (callsPack && patrol->GetFormation() == pack &&
-                !patrol->GetVictim() && patrol->IsValidAttackTarget(&tank));
+            bool const partOfPack = patrol == &target ||
+                (callsPack && patrol->GetFormation() == pack && assists(patrol));
             bool const waypoint = patrol->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE;
             bool const worldSpline = !patrol->movespline->onTransport && !patrol->movespline->isFalling();
             bool const canIntercept = worldSpline &&
@@ -191,8 +201,7 @@ namespace
                     return std::nullopt;
                 };
                 if (canIntercept && !hit.patrol && start <= result.fight.ms &&
-                    (MightReach(from, to, fightAt, maxReach + (callsPack ? formationRange : 0.f)) ||
-                     MightReach(from, to, campAt, maxReach)))
+                    footprint.MightReach(from, to, maxReach))
                 {
                     float fightReach = 0.0f, fightZ = 0.0f;
                     for (std::size_t i = 0; i < count; ++i)
@@ -206,14 +215,15 @@ namespace
                         if (auto const hitMs = firstContact(where, fightReach, fightZ); hitMs && *hitMs < hit.ms)
                             hit = {patrol->GetGUID().GetRawValue(), *hitMs};
                     };
-                    test(fightAt);
-                    test(campAt);
+                    test(footprint.target);
+                    test(footprint.camp);
                     if (callsPack)
                         for (auto const& [member, info] : pack->GetMembers())
-                            if (member != &target && member != patrol && member->IsAlive() && !member->GetVictim() &&
-                                target.GetExactDistSq(member) < formationRange * formationRange &&
-                                member->IsValidAttackTarget(&tank))
-                                test(At(*member));
+                        {
+                            Point const at = At(*member);
+                            if (MightReach(from, to, at, fightReach) && assists(member))
+                                test(at);
+                        }
                 }
                 return start + duration <= waitMs ||
                        (canIntercept && !hit.patrol && start + duration < result.fight.ms);
@@ -270,6 +280,8 @@ namespace
             if (pull.scriptedAtStandMs)
                 CreditClock(pull.scriptedAtStandMs, now, *heldFor);
         }
+        else if (pull.phase == DcPullPhase::Idle && pull.avoidSinceMs && !pull.avoidGaveUp)
+            CreditClock(pull.avoidSinceMs, now, *heldFor);
         DC_PULL_DEBUG("[DC:{}] patrol intercept: release ({}, {} ms)",
                       bot->GetName(), reason, *heldFor);
         return true;
@@ -315,15 +327,14 @@ void DcPatrolIntercept::OnEnterCombat(Player* member)
     }
 }
 
-bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pending, Position const* plan)
+template<class ResolveTarget>
+static bool TryPatrolHold(Player* bot, AiObjectContext* context, ResolveTarget resolveTarget, Position const* plan)
 {
     if (!DcLeaderSignal::IsDungeonClearLeader(bot))
         return false;
 
     State& guard = Guard(context);
     uint32 const now = getMSTime();
-    Point const here = At(*bot);
-    Creature* const target = pending ? pending->ToCreature() : nullptr;
     if (bot->IsInCombat())
     {
         Finish(bot, context, now, guard.EndForCombat(now), "combat");
@@ -332,13 +343,6 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
     if (Finish(bot, context, now, guard.Expire(now), "deadline"))
         return false;
 
-    bool const wasHolding = guard.Holding();
-    std::uint64_t const pullKey = target ? target->GetGUID().GetRawValue() : 0;
-    bool const validPull = target && target->IsAlive() && !target->IsInCombat() &&
-        bot->GetExactDistSq(target) <= 40.0f * 40.0f && !DcTargeting::IsDungeonBossEntry(context, target->GetEntry()) &&
-        !DcTargeting::IsBossSummon(target);
-    if (!wasHolding && !validPull)
-        return false;
     if (DcCombatFlag::AnyPartyEngagement(bot))
     {
         Finish(bot, context, now, guard.EndForCombat(now), "combat");
@@ -349,24 +353,42 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
         Finish(bot, context, at, guard.End(at), reason);
         return false;
     };
-    if (!validPull)
-        return end(now, "no valid trash target");
-    if (!wasHolding && guard.SpentAt(pullKey, here))
-        return false;
     if (!DcSettings::GetBool(bot, "PullPatrolWait"))
         return end(now, "disabled");
     if (DungeonEventExecutor::IsPullOwningEventDriving(bot, context) ||
         DcNoStopZone::IsInNoStopZone(bot, context) || DcBossStandDown::IsActive(bot))
         return end(now, "stand-down");
 
+    Unit* const pending = resolveTarget();
+    Creature* const target = pending ? pending->ToCreature() : nullptr;
+    if (!target || !target->IsAlive() || target->IsInCombat() ||
+        bot->GetExactDistSq(target) > 40.0f * 40.0f || DcTargeting::IsDungeonBossEntry(context, target->GetEntry()) ||
+        DcTargeting::IsBossSummon(target))
+        return end(now, "no valid trash target");
+
+    bool const wasHolding = guard.Holding();
+    ObjectGuid const targetGuid = target->GetGUID();
+    std::uint64_t const pullKey = targetGuid.GetRawValue();
+    Point const here = At(*bot);
+    if (!wasHolding && guard.SpentAt(pullKey, here))
+        return false;
+
     DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+    // An authored gate owns the approach and its timer. Do not interrupt its hold
+    // point movement or credit the same time to both watchdogs.
+    ScriptedPullStage const* const stage = pull.scriptedStage >= 0
+        ? ScriptedPullRegistry::Find(bot->GetMapId(), pull.scriptedStage) : nullptr;
+    if ((stage && stage->gateBossEntry) || ScriptedPullRegistry::GatedStageOf(target))
+        return end(now, "scripted patrol gate");
     // The governor already holds when one nearby patrol tips Dynamic mode's
     // pack-size estimate. Don't start a second budget for that same wait.
-    if (!wasHolding && pull.patrolWaitSince && pull.decisionTarget == target->GetGUID())
+    if (!wasHolding && pull.patrolWaitSince && pull.decisionTarget == targetGuid)
         return false;
-    Position const& camp = plan ? *plan : pull.HasCamp() && pull.phase != DcPullPhase::Idle
-        ? pull.camp : static_cast<Position const&>(*bot);
-    auto const& probe = GetProbe(context, *bot, *target, camp, guard.Remaining(getMSTime()), guard.TrackedPatrol());
+    uint32 const probeAt = getMSTime();
+    bool const hasCamp = pull.phase == DcPullPhase::Idle
+        ? pull.HasProspectiveCampFor(targetGuid, probeAt) : pull.HasCamp();
+    Position const& camp = plan ? *plan : hasCamp ? pull.camp : static_cast<Position const&>(*bot);
+    auto const& probe = GetProbe(context, *bot, *target, camp, guard.Remaining(probeAt), guard.TrackedPatrol());
     std::uint32_t const decisionAt = getMSTime();
     if (Finish(bot, context, decisionAt, guard.Expire(decisionAt), "deadline"))
         return false;
@@ -386,4 +408,14 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
         ScheduleExpiry(bot, decisionAt, guard.Remaining(getMSTime()));
     }
     return true;
+}
+
+bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pending, Position const* plan)
+{
+    return TryPatrolHold(bot, context, [pending] { return pending; }, plan);
+}
+
+bool DcPatrolIntercept::TryHoldApproach(Player* bot, AiObjectContext* context, PlayerbotAI* botAI)
+{
+    return TryPatrolHold(bot, context, [botAI] { return DcTargeting::GetPullTarget(botAI); }, nullptr);
 }
