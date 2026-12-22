@@ -116,6 +116,7 @@ bool DungeonClearPullModeCurrentValue::Calculate()
         DcNoStopZone::IsInNoStopZone(bot, context) ||
         DcBossStandDown::IsActive(bot))
     {
+        pull.DiscardOverlapPull(getMSTime());
         pull.ClearDynamicVerdict();
         // LOWER THE LATCHED BOOL TOO, not just the effective value. Returning
         // false here skips UpdateDynamicPullMode, which is the only writer of

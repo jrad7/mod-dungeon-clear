@@ -265,6 +265,13 @@ namespace DcActionShared
     }
 
 
+    float WalkInAttackRange(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        return ai->IsMelee(bot) ? (bot->GetCombatReach() + target->GetCombatReach() + 1.0f)
+                                : (ai->GetRange("spell") - CONTACT_DISTANCE);
+    }
+
     void DisableDungeonClear(PlayerbotAI* botAI, std::string const& reason)
     {
         AiObjectContext* ctx = botAI->GetAiObjectContext();

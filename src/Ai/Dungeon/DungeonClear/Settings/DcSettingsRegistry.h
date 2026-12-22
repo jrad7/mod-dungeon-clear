@@ -605,6 +605,9 @@ inline constexpr DcSettingDef kDcSettings[] =
     // = 1 and gets it for heroic runs only, using the difficulty layer rather than
     // a second setting. See DcPullPlanner::UpdateDynamicPullMode.
     { "PullForceAdvanced",          DcType::Bool,   0,  0,   1,  true  },
+    // Experimental Dynamic-only fallback. Keep the existing detour and sweep
+    // policies independent of this setting.
+    { "PullOverlapRangedTag",       DcType::Bool,   0,  0,   1,  true  },
     // CombatSpread pads every proximity reach to model the party drifting to
     // flank/kite during the fight (the camp is a disc, not a point). This is a
     // zone-independent fudge for player movement, NOT a per-zone distance, so one

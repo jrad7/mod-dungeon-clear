@@ -147,6 +147,9 @@ namespace DcActionShared
     // nullopt. Used by the engage walk-in (EngageDirect) and the advanced pull.
     std::optional<ResolvedPullSpell> ResolvePullSpell(PlayerbotAI* botAI, Player* bot);
 
+    // The direct engage stops launching walk-in moves inside this range.
+    float WalkInAttackRange(PlayerbotAI* ai, Unit* target);
+
     // The one success reason: DisableDungeonClear called with exactly this
     // string means the run ended because every boss died. Shared so the
     // all-cleared action and the `.dc test` harness classifier can never

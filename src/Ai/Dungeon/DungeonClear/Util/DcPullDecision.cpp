@@ -65,6 +65,8 @@ namespace DcPullDecision
         }
 
         // 5. Commit the classification.
-        return o.advanced ? PullVerdict::Advanced : PullVerdict::Leeroy;
+        if (o.advanced)
+            return PullVerdict::Advanced;
+        return o.overlapReturnReady ? PullVerdict::OverlapRanged : PullVerdict::Leeroy;
     }
 }

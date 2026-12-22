@@ -12,6 +12,8 @@
 #include "gtest/gtest.h"
 #include "DcPullDecision.h"
 #include "DcCampHolds.h"
+#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 
 using DcPullDecision::DecidePull;
 using DcPullDecision::PullObservation;
@@ -215,21 +217,131 @@ TEST(DcPullDecision, PlainLeeroy)
     EXPECT_EQ(DecidePull(o), PullVerdict::Leeroy);
 }
 
-TEST(DcPullDecision, ReachableOverlapPromotesOnlyOrdinaryWalkIn)
+TEST(DcPullDecision, CheckedOverlapPromotesOnlyOrdinaryWalkIn)
 {
-    using DcPullDecision::PromoteOverlappingWalkIn;
-    EXPECT_TRUE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, true, true));
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, false, true, true, true));
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::ApproachAsLeeroy, true, true, true, true));
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::PatrolWaitHold, true, true, true, true));
+    PullObservation o = Base();
+    EXPECT_EQ(DecidePull(o), PullVerdict::Leeroy);
+    o.overlapReturnReady = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::OverlapRanged);
+    o.advanced = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::Advanced);
+    o.patrolWaitEnabled = o.patrolContended = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::ApproachAsLeeroy);
+    o.atCommitRange = true;
+    EXPECT_EQ(DecidePull(o), PullVerdict::PatrolWaitHold);
 }
 
-TEST(DcPullDecision, OverlapCannotPromoteWithoutSafeRangedReturn)
+TEST(DcOverlapPull, RetriesKeepPlanButClearTagAfterTargetLossOrFizzle)
 {
-    using DcPullDecision::PromoteOverlappingWalkIn;
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, false, true, true));
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, false, true));
-    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, true, false));
+    DcPullContext pull;
+    ObjectGuid const target(uint64(42));
+    pull.decisionTarget = target;
+    pull.decision = DcPullDecisionCode::Advanced;
+    pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
+    pull.PublishCamp(*pull.overlapCamp, 100);
+    pull.Transition(DcPullPhase::Advancing, 200);
+    pull.pullTarget = pull.tagTarget = target;
+
+    pull.Transition(DcPullPhase::Idle, 300); // target temporarily missing
+    ASSERT_TRUE(pull.overlapCamp);
+    EXPECT_EQ(pull.decisionTarget, target);
+    EXPECT_TRUE(pull.tagTarget.IsEmpty());
+    EXPECT_TRUE(pull.pullTarget.IsEmpty());
+
+    pull.Transition(DcPullPhase::Forming, 400);
+    pull.Transition(DcPullPhase::Advancing, 500);
+    pull.pullTarget = pull.tagTarget = target;
+    pull.EnterEngage(600);
+    pull.Transition(DcPullPhase::Idle, 700); // alive and idle after the attempt
+    ASSERT_TRUE(pull.overlapCamp);
+    EXPECT_FLOAT_EQ(pull.overlapCamp->GetPositionX(), -18.0f);
+    EXPECT_TRUE(pull.tagTarget.IsEmpty());
+}
+
+TEST(DcOverlapPull, UnsafeTagHandsOffActualTargetAndDoesNotHoldParty)
+{
+    DcPullContext pull;
+    ObjectGuid const stale(uint64(42)), actual(uint64(43));
+    pull.decisionTarget = stale;
+    pull.decision = DcPullDecisionCode::Advanced;
+    pull.overlapCamp.emplace(-18.0f, 0.0f, 0.0f);
+    pull.PublishCamp(*pull.overlapCamp, 100);
+    pull.Transition(DcPullPhase::Advancing, 200);
+    pull.pullTarget = pull.tagTarget = stale;
+    pull.scoutAggroMs = 250;
+
+    pull.AbortOverlapPull(actual, 300);
+    EXPECT_EQ(pull.phase, DcPullPhase::Idle);
+    EXPECT_EQ(pull.decision, DcPullDecisionCode::Leeroy);
+    EXPECT_EQ(pull.decisionTarget, actual);
+    EXPECT_EQ(pull.abortTarget, actual);
+    EXPECT_EQ(pull.overlapAbortTarget, actual);
+    EXPECT_FALSE(pull.HasCamp());
+    EXPECT_FALSE(pull.overlapCamp);
+    EXPECT_TRUE(pull.tagTarget.IsEmpty());
+    EXPECT_FALSE(pull.ScoutAggroHolding(301, 100));
+}
+
+TEST(DcOverlapPull, PromotedPullWaitsForItsRangedTagThenHandsOffOnTimeout)
+{
+    using DcPullDecision::DecideOverlapTag;
+    using DcPullDecision::OverlapTagStep;
+    PullObservation o = Base();
+    o.overlapReturnReady = true;
+    ASSERT_EQ(DecidePull(o), PullVerdict::OverlapRanged);
+
+    EXPECT_EQ(DecideOverlapTag(true, false, false, false, false), OverlapTagStep::Hold);
+    EXPECT_EQ(DecideOverlapTag(true, false, false, true, true), OverlapTagStep::Cast);
+    EXPECT_EQ(DecideOverlapTag(true, false, true, false, false), OverlapTagStep::Hold);
+    EXPECT_EQ(DecideOverlapTag(true, false, false, true, false), OverlapTagStep::Handoff);
+    EXPECT_EQ(DecideOverlapTag(true, true, false, false, false), OverlapTagStep::Handoff);
+    EXPECT_EQ(DecideOverlapTag(false, false, false, true, true), OverlapTagStep::Handoff);
+}
+
+TEST(DcOverlapPull, ReturnChecksSightBeyondTheClosestPoint)
+{
+    DcEngageGeometry::AvoidSphere sphere;
+    sphere.r = 6.0f;
+    auto const exposed = [](auto const& a, auto const& b, auto const& s)
+    {
+        return DcEngageGeometry::VisibleAggroOnLeg(a, b, s, 3.0f,
+            [](auto const& point) { return point.x > 4.5f; });
+    };
+    std::vector<G3D::Vector3> const path{{-10, 0, 0}, {10, 0, 0}};
+    size_t leg = 0;
+    EXPECT_EQ(DcEngageGeometry::FirstViolatedSphereOnPolyline(path, {sphere}, leg, exposed), 0);
+    sphere.r = 4.0f; // Sight opens only AFTER leaving the smaller sphere.
+    EXPECT_EQ(DcEngageGeometry::FirstViolatedSphereOnPolyline(path, {sphere}, leg, exposed), -1);
+}
+
+TEST(DcOverlapPull, ReturnAppliesTheVerticalBandAcrossTheLeg)
+{
+    DcEngageGeometry::AvoidSphere sphere;
+    sphere.r = 8.0f;
+    auto const sees = [](auto const&) { return true; };
+    // At the horizontally closest point (x=0) the ramp is 4yd above aggro.
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 9}, {10, 0, -1},
+                                                   sphere, 3.0f, sees));
+    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 4}, {10, 0, 4},
+                                                    sphere, 3.0f, sees));
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 0}, {0, 0, 0},
+                                                   sphere, 3.0f, sees));
+    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 4}, {0, 0, 4},
+                                                    sphere, 3.0f, sees));
+}
+
+TEST(DcOverlapPull, CoveredStandIsDistinctFromACrossing)
+{
+    DcEngageGeometry::AvoidSphere sphere;
+    sphere.x = 6.0f;
+    sphere.r = 3.0f;
+    EXPECT_TRUE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 0), 3.0f));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 4), 3.0f));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(0, 0, 0), 3.0f));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(10, 0, 0), 3.0f));
+    std::vector<G3D::Vector3> const path{{0, 0, 0}, {10, 0, 0}};
+    size_t leg = 0;
+    EXPECT_EQ(DcEngageGeometry::FirstViolatedSphereOnPolyline(path, {sphere}, leg), 0);
 }
 
 TEST(DcPullDecision, PlainAdvancedWithPatrolWaitOff)
@@ -301,8 +413,6 @@ TEST(DcPullDecision, AdvancedApproachingNotContendedCommits)
 // standing — the over-pull the drag exists to prevent); only a pull still
 // walking OUT to its pack aborts as before.
 // ---------------------------------------------------------------------------
-
-#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 
 TEST(DcPullSafetyRelease, SafetyReleaseKeepsAReturningDrag)
 {

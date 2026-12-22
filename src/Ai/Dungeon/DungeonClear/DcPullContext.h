@@ -402,9 +402,10 @@ struct DcPullContext
                                                  // handed to the walk-in engage via
                                                  // abortTarget instead of re-pulled
 
-    // Camp selected for a ranged tag from the tank's current stand. It belongs
-    // to decisionTarget; do not recompute it via the generic camp fallback.
+    // Belongs to decisionTarget, including retries after a transient target loss
+    // or fizzle. An Idle phase alone must not turn this into generic Advanced.
     std::optional<Position> overlapCamp;
+    ObjectGuid overlapAbortTarget;
 
     // --- dynamic verdict (pull setting == 2) ------------------------------
     DcPullDecisionCode decision = DcPullDecisionCode::None;  // standing pull verdict
@@ -536,11 +537,33 @@ struct DcPullContext
         // the graceful release delay (a safety release is always immediate).
         if (phase == DcPullPhase::Idle || phase == DcPullPhase::Engage)
             partyReleased = false;
-        if (p == DcPullPhase::Idle)
-            overlapCamp.reset();
+        if (p == DcPullPhase::Idle && overlapCamp)
+        {
+            tagTarget.Clear();
+            pullTarget.Clear();
+        }
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(p), nowMs);
         phase = p;
         phaseSince = nowMs;
+    }
+
+    void DiscardOverlapPull(uint32 nowMs)
+    {
+        if (!overlapCamp)
+            return;
+        Transition(DcPullPhase::Idle, nowMs);
+        ClearDynamicVerdict();
+        camp = Position{};
+        campPublishedMs = 0;
+        scoutAggroMs = 0;
+    }
+
+    void AbortOverlapPull(ObjectGuid target, uint32 nowMs)
+    {
+        DiscardOverlapPull(nowMs);
+        overlapAbortTarget = abortTarget = target;
+        decisionTarget = target;
+        decision = DcPullDecisionCode::Leeroy;
     }
 
     // Camp-safety valve outcome (pure — gtested via TestPullDecisions). A held

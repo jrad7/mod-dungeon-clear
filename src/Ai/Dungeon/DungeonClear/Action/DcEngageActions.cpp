@@ -337,9 +337,7 @@ bool DungeonClearEngageActionBase::EngageDirect(Unit* target)
         return false;
 
     bool const melee = botAI->IsMelee(bot);
-    float const attackRange = melee
-        ? (bot->GetCombatReach() + target->GetCombatReach() + 1.0f)
-        : (botAI->GetRange("spell") - CONTACT_DISTANCE);
+    float const attackRange = WalkInAttackRange(botAI, target);
     float const distance = bot->GetExactDist(target);
 
     // A druid tank engages as a BEAR. This walk-in is the OTHER way DC opens a

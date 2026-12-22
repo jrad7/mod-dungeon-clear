@@ -39,6 +39,7 @@ namespace DcPullDecision
         ApproachAsLeeroy,  // patrol-contended pack, still approaching -> provisional Leeroy (off, 1)
         PatrolWaitHold,    // at commit range, waiting a lone patrol out -> mode off, decision 3
         Advanced,          // commit Advanced: mode on, decision 2
+        OverlapRanged,     // commit Advanced, but only a ranged tag from the current stand
     };
 
     // Flat data resolved by the planner. Booleans only — the planner does the
@@ -66,6 +67,7 @@ namespace DcPullDecision
         bool atCommitRange     = false;  // tank within PullCommitRange of the pack
         bool patrolContended   = false;  // fullCount > ceiling && reducedCount <= ceiling
         bool patrolWaitExpired = false;  // at commit: ShouldWaitForPatrol() said proceed
+        bool overlapReturnReady = false; // a direct crossing and a validated ranged plan
     };
 
     // Returns the verdict the governor should apply (or NoOp to leave the
@@ -73,13 +75,18 @@ namespace DcPullDecision
     // verdict.
     PullVerdict DecidePull(PullObservation const& o);
 
-    // Replace only an ordinary walk-in, never a patrol approach/hold or an
-    // already-selected Advanced maneuver.
-    constexpr bool PromoteOverlappingWalkIn(PullVerdict baseline, bool crossesBystander,
-                                             bool campReachable, bool returnPathSafe, bool rangedTag)
+    // An overlap plan can never choose a body tag. A temporarily unusable
+    // opener is a wait, not a reason to switch to a walk-in immediately.
+    enum class OverlapTagStep : std::uint8_t { Hold, Cast, Handoff };
+
+    constexpr OverlapTagStep DecideOverlapTag(bool sameTarget, bool expired, bool tagged,
+                                               bool openerInReach, bool safeReturn)
     {
-        return baseline == PullVerdict::Leeroy && crossesBystander &&
-               campReachable && returnPathSafe && rangedTag;
+        if (!sameTarget || expired)
+            return OverlapTagStep::Handoff;
+        if (tagged || !openerInReach)
+            return OverlapTagStep::Hold;
+        return safeReturn ? OverlapTagStep::Cast : OverlapTagStep::Handoff;
     }
 }
 
