@@ -1775,14 +1775,13 @@ bool DungeonClearObjectiveEngageCombatTrigger::IsActive()
     if (!map || !map->IsDungeon())
         return false;
 
-    // While the active objective's event HAS a KillCreature-ENGAGE step. anyStep:
+    // While the active objective's event HAS a KillCreature-ENGAGE step:
     // arm even during the leading MoveTo (step 0), so a sapper that flags us into
     // combat before the tank reaches the anchor (and the non-combat driver advances
     // to the engage step) still gets its stealth broken — that pre-arrival window
     // is the exact deadlock this rung exists to break.
-    uint32 entry = 0;
-    float search = 0.0f;
-    if (!DungeonEventExecutor::ActiveEngageStep(context, entry, search, /*anyStep*/ true))
+    EventStep const* step = DungeonEventExecutor::ObjectiveEngageStep(context);
+    if (!step)
         return false;
 
     // Deadlock signature: a live creature of the step's entry sits nearby and is
@@ -1793,7 +1792,7 @@ bool DungeonClearObjectiveEngageCombatTrigger::IsActive()
     // nearest instance as the probe is sufficient: if the nearest is detectable the
     // party is NOT deadlocked (stock combat has a target and makes progress), and a
     // farther stealthed one becomes the nearest once that kill completes.
-    Creature* c = bot->FindNearestCreature(entry, search, /*alive*/ true);
+    Creature* c = DungeonEventExecutor::FindKillTarget(bot, *step);
     if (!c)
         return false;
     if (bot->CanSeeOrDetect(c))

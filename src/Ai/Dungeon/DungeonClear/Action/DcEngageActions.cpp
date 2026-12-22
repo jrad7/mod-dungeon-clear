@@ -41,6 +41,8 @@
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/NavmeshSnap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproachIo.h"
@@ -329,12 +331,163 @@ namespace
         return best;
     }
 
+    // How often a held patrol gate says so in the pull trace.
+    constexpr uint32 DC_PATROL_GATE_TRACE_MS = 5000;
+    // Past the pack's aggro edge the tank stops stepping back, so the step ends outside it.
+    constexpr float DC_PATROL_GATE_STEP_MARGIN = 2.0f;
+    // The step-back point must snap to the navmesh this close, on the tank's own level.
+    constexpr float DC_PATROL_GATE_SNAP_RADIUS = 5.0f;
+    constexpr float DC_PATROL_GATE_SNAP_MAX_DZ = 3.0f;
+
+}
+
+namespace
+{
+    // A move back to the hold point or away from the pack starts from a stop: the hold before it left a
+    // wait that refuses a move. Once per move, so a move under way is not cancelled every tick.
+    void StopBeforeGateMove(Player* bot, AiObjectContext* context)
+    {
+        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        if (pull.gateMoving)
+            return;
+        pull.gateMoving = true;
+        DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+        DcMovement::ClearMovementWait(bot);
+    }
+
+    // Does `stage`'s gate bind the tank now? Keeps the hold bookkeeping (held time, status, trace).
+    bool PatrolGateBinds(Player* bot, AiObjectContext* context, ScriptedPullStage const& stage, Unit* pack)
+    {
+        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        uint32 const now = getMSTime();
+        // Only a fight on the pack frees the tank: it is already on someone. The tank's own combat
+        // flag does not, since a stray or the tail of the last pack would let it tag.
+        Unit* const victim = bot->GetVictim();
+        bool const packEngaged =
+            (pack && pack->IsInCombat()) ||
+            (victim && victim->IsInCombat() && ScriptedPullRegistry::GatedStageOf(victim) == &stage);
+        bool const holds = DcPatrolGateBinds(ScriptedPullRegistry::GateHolds(bot, context, stage), packEngaged);
+        pull.NoteGateHold(holds, now);
+        if (!holds)
+        {
+            pull.gateMoving = false;
+            return false;
+        }
+
+        pull.gateWaitMs = now;
+        pull.gateWaitEntry = stage.gateBossEntry;
+        if (!pull.gateTraceMs || now - pull.gateTraceMs >= DC_PATROL_GATE_TRACE_MS)
+        {
+            pull.gateTraceMs = now;
+            DC_PULL_TRACE("[DC:{}] patrol gate: stage [{}] waits for boss {} to walk away", bot->GetName(),
+                          stage.name ? stage.name : "?", stage.gateBossEntry);
+        }
+        return true;
+    }
+}
+
+bool DungeonClearEngageActionBase::DriveGatedTagLeg(ScriptedPullStage const& stage, Unit* pack, bool tagged,
+                                                    float arriveRadius)
+{
+    if (!PatrolGateBinds(bot, context, stage, pack) || tagged)
+        return false;
+
+    // The walk to the tag spot starts from the hold point once the gate opens, and over again
+    // whenever it closes.
+    return HoldOnHoldPoint(stage, pack, arriveRadius);
+}
+
+bool DungeonClearEngageActionBase::HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius)
+{
+    // The tank waits, as a player does, on the hold point: outside the gate boss's reach.
+    float hx, hy, hz;
+    stage.HoldPoint(hx, hy, hz);
+    Position const hold(hx, hy, hz);
+    float const toHold = bot->GetExactDist(&hold);
+    bool const nearer = pack && bot->GetExactDist2d(pack) < hold.GetExactDist2d(pack);
+    // The tank leaves any stand spot it held, so its time there starts over.
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().scriptedAtStandMs = 0;
+    switch (DcPatrolGateLeg(true, toHold, nearer, /*tagged*/ false, arriveRadius))
+    {
+        case DcGateLeg::WalkToHold:
+        case DcGateLeg::BackToHold:
+        {
+            StopBeforeGateMove(bot, context);
+            bool const moved = DcMoveTo(bot->GetMapId(), hold.GetPositionX(), hold.GetPositionY(),
+                                        hold.GetPositionZ(), /*idle*/ false, /*react*/ false,
+                                        /*normal_only*/ false, /*exact_waypoint*/ false,
+                                        MovementPriority::MOVEMENT_COMBAT);
+            if (moved || bot->isMoving() || DcMoveDeferred(MovementPriority::MOVEMENT_COMBAT))
+                return true;
+            break;
+        }
+        case DcGateLeg::WaitAtHold:
+        case DcGateLeg::Proceed:
+            break;
+    }
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().gateMoving = false;
+    DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+    DcMovement::ClearMovementWait(bot);
+    if (pack)
+        DcFaceIfNeeded(bot, pack);
+    return true;
+}
+
+bool DungeonClearEngageActionBase::HoldForPatrolGate(ScriptedPullStage const& stage, Unit* pack)
+{
+    if (!PatrolGateBinds(bot, context, stage, pack))
+        return false;
+
+    // A row with a hold point waits on it, wherever the tank stands.
+    if (stage.HasWaitPoint())
+        return HoldOnHoldPoint(stage, pack, DC_SCRIPTED_PULL_POINT_ARRIVE);
+
+    // Standing still inside the pack's aggro waits for the boss and the pack together, so step
+    // straight away from the nearest member of the pack. No walkable point there: stand.
+    Position const here(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    Unit* const nearest = DcTargeting::NearestHostileNearPoint(bot, context, stage.packX, stage.packY, stage.packZ,
+                                                               stage.packRadius, stage.packZBand, &stage.entries, &here);
+    Creature const* const creature = nearest ? nearest->ToCreature() : nullptr;
+    if (creature)
+    {
+        float const edge = creature->GetAggroRange(bot) + DC_PATROL_GATE_STEP_MARGIN;
+        float const away = bot->GetExactDist2d(nearest);
+        if (away < edge)
+        {
+            float const len = std::max(away, 0.1f);
+            float const f = (edge + DC_PATROL_GATE_STEP_MARGIN) / len;
+            float const x = nearest->GetPositionX() + (bot->GetPositionX() - nearest->GetPositionX()) * f;
+            float const y = nearest->GetPositionY() + (bot->GetPositionY() - nearest->GetPositionY()) * f;
+            float const z = bot->GetPositionZ();
+            NavmeshSnap::Result const snap = NavmeshSnap::Snap(bot, x, y, z, DC_PATROL_GATE_SNAP_RADIUS);
+            if (snap.ok && std::fabs(snap.z - z) <= DC_PATROL_GATE_SNAP_MAX_DZ)
+            {
+                StopBeforeGateMove(bot, context);
+                bool const moved = DcMoveTo(bot->GetMapId(), snap.x, snap.y, snap.z, /*idle*/ false,
+                                            /*react*/ false, /*normal_only*/ false, /*exact_waypoint*/ false,
+                                            MovementPriority::MOVEMENT_COMBAT);
+                if (moved || bot->isMoving() || DcMoveDeferred(MovementPriority::MOVEMENT_COMBAT))
+                    return true;
+            }
+        }
+    }
+
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().gateMoving = false;
+    DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+    DcMovement::ClearMovementWait(bot);
+    if (pack)
+        DcFaceIfNeeded(bot, pack);
+    return true;
 }
 
 bool DungeonClearEngageActionBase::EngageDirect(Unit* target)
 {
     if (!target || !target->IsInWorld() || !target->IsAlive())
         return false;
+
+    if (ScriptedPullStage const* const gated = ScriptedPullRegistry::GatedStageOf(target))
+        if (HoldForPatrolGate(*gated, target))
+            return true;
 
     bool const melee = botAI->IsMelee(bot);
     float const attackRange = melee
@@ -495,21 +648,17 @@ bool DungeonClearEngageActionBase::EngageDirect(Unit* target)
 
 bool DungeonClearEngageActionBase::DriveObjectiveEngage()
 {
-    uint32 entry = 0;
-    float search = 0.0f;
-    // anyStep: match the combat trigger (DungeonClearObjectiveEngageCombatTrigger),
-    // which arms during a leading MoveTo so a pre-arrival sapper's stealth still
-    // gets broken. The action and trigger MUST agree on the target entry/radius.
-    if (!DungeonEventExecutor::ActiveEngageStep(context, entry, search, /*anyStep*/ true))
+    // Match the combat trigger, which can arm during a leading MoveTo so a
+    // pre-arrival sapper's stealth still gets broken.
+    EventStep const* step = DungeonEventExecutor::ObjectiveEngageStep(context);
+    if (!step)
         return false;
 
-    Creature* target = bot->FindNearestCreature(entry, search, /*alive*/ true);
+    Creature* target = DungeonEventExecutor::FindKillTarget(bot, *step);
     if (!target)
         return false;
-    // FindNearestCreature is a flat 2D scan that can return an instance of the
-    // entry across a wall / on another level. Only engage one we can actually
-    // reach (a complete on-level route); requireDirect=false keeps a legitimately
-    // FAR seek alive, since the seek IS this objective's navigation.
+    // The trigger probes the nearest match; only commit to a complete on-level
+    // route. The seek itself may legitimately take a detour.
     if (!DcEngageGeometry::IsEngageReachable(bot, target, /*requireDirect*/ false))
         return false;
     // ResolveEscortConflict cancels a launched escort glide but leaves our own
@@ -801,6 +950,13 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
         else if (fresh && fresh != sticky && fresh->IsInCombat() && !sticky->IsInCombat())
             target = fresh;
     }
+
+    // A gated pack waits for its boss before anything below can hand the tick to
+    // Advance's route glide, which walks the tank past the pack.
+    if (target)
+        if (ScriptedPullStage const* const gated = ScriptedPullRegistry::GatedStageOf(target))
+            if (HoldForPatrolGate(*gated, target))
+                return true;
 
     // A target whose walk-in was given up (EngageWalkGivenUp below) is left to
     // Advance until the give-up lapses; the trigger may well keep naming it.
@@ -2252,12 +2408,9 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
     // An ENGAGE step (KillCreature with .engage) drives the engage pipeline so the
     // tank actively seeks out and fights the named creature — possibly far from the
     // anchor (down ZulFarrak's stairs to the temple bosses) — instead of merely
-    // gating on its death while held. While a live target of the active step's
-    // entry exists, EngageDirect it (long-range walk-in + combat) rather than
-    // holding; combat owns the tick once aggroed (this non-combat action stops
-    // running), so this only initiates/continues the approach between fights. Once
-    // none remain alive we fall through to Drive, whose KillCreature gate reports
-    // Done and advances the step.
+    // gating on its death while held. While a target lives, yield to lower
+    // priority actions if we can't engage it. Calling Drive would charge that
+    // wait against both the step timeout and the no-progress watchdog.
     if (ev)
     {
         auto& prog =
@@ -2323,23 +2476,17 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
             }
             if (step.kind == EventStepKind::KillCreature && step.engage && step.creatureEntry)
             {
-                float const search = step.radius > 0.0f ? step.radius : 250.0f;
-                if (Creature* target =
-                        bot->FindNearestCreature(step.creatureEntry, search, /*alive*/ true))
+                if (Creature* target = DungeonEventExecutor::FindKillTarget(
+                        bot, step, /*requireReachable*/ true))
                 {
-                    // FindNearestCreature is a flat 2D scan that can return an
-                    // instance of the entry across a wall / on another level. Only
-                    // engage one we can actually reach (a complete on-level route);
-                    // requireDirect=false keeps a legitimately FAR seek alive, since
-                    // the seek IS this objective's navigation.
-                    if (!DcEngageGeometry::IsEngageReachable(bot, target, /*requireDirect*/ false))
-                        return false;
                     // ResolveEscortConflict cancels a launched escort glide but
                     // leaves our own approach move intact (unlike StopBot(Hold)).
                     DcMovement::ResolveEscortConflict(bot);
                     SetPhase(context, "objective");
                     return EngageDirect(target);
                 }
+                if (DungeonEventExecutor::FindKillTarget(bot, step))
+                    return false;
             }
             // ClearRadius: a point-anchored room pre-clear. Engage the nearest
             // reachable hostile inside the centre's radius/floor band (any entry);
@@ -2612,9 +2759,8 @@ bool DcRunEventAction::Execute(Event /*event*/)
     // the gate is even evaluated, a conditional event has nothing to navigate the
     // bot to the spot: without this it holds in place, the gate never satisfies,
     // and the step times out to Blocked. Mirror the anchored walk-in
-    // (DcObjectiveArriveAction): while a target exists EngageDirect it; combat
-    // owns the tick once aggroed, and Drive's gate (below) advances the step once
-    // none remain.
+    // (DcObjectiveArriveAction): only fall through to Drive once no live
+    // KillCreature target remains, even if none is reachable.
     {
         uint32 const idx = (prog.eventId == ev->id) ? prog.stepIndex : 0;
         if (idx < ev->steps.size())
@@ -2635,20 +2781,15 @@ bool DcRunEventAction::Execute(Event /*event*/)
             else if (step.kind == EventStepKind::KillCreature && step.engage &&
                      step.creatureEntry)
             {
-                float const search = step.radius > 0.0f ? step.radius : 250.0f;
-                if (Creature* target = bot->FindNearestCreature(
-                        step.creatureEntry, search, /*alive*/ true))
+                if (Creature* target = DungeonEventExecutor::FindKillTarget(
+                        bot, step, /*requireReachable*/ true))
                 {
-                    // Only engage an instance of the entry we can actually reach
-                    // (flat 2D FindNearestCreature can return one across a wall /
-                    // on another level). requireDirect=false keeps a legitimately
-                    // FAR seek alive — the seek is this event's own navigation.
-                    if (!DcEngageGeometry::IsEngageReachable(bot, target, /*requireDirect*/ false))
-                        return false;
                     DcMovement::ResolveEscortConflict(bot);
                     SetPhase(context, "event");
                     return EngageDirect(target);
                 }
+                if (DungeonEventExecutor::FindKillTarget(bot, step))
+                    return false;
             }
         }
     }

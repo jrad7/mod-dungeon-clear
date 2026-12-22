@@ -7,6 +7,7 @@
 #define _PLAYERBOT_DUNGEONEVENTREGISTRY_H
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -289,9 +290,10 @@ struct EventStep
     // creature of the entry remains. (Distinct from the room-aggro entry-0 mode,
     // which targets the room-trash value rather than a fixed entry.)
     bool   engage{false};
+    bool   summonsOnly{false}; // KillCreature: ignore static spawns sharing the wave entry
 
     // KillCreature(engage) only. Bar this step from the COMBAT-side stealth-breaker
-    // (DungeonEventExecutor::ActiveEngageStep's `anyStep` fallback, which arms
+    // (DungeonEventExecutor::ObjectiveEngageStep's fallback, which arms
     // DungeonClearObjectiveEngageCombatTrigger from the event's FIRST engage step
     // even while an earlier step is still active).
     //
@@ -399,6 +401,19 @@ struct EventStep
     // at run speed is ~1.3yd). Lower it per hop where a capture shows a low roof
     // over the landing (the Blackfathom stones have 2.9-4.2yd of headroom).
     float  jumpSpeedZ{0.0f};
+
+    // Opt-in for a final PartyWide jump to a lower shelf. Both the tank and
+    // followers must settle below this height inside the authored landing pad;
+    // there is no straggler teleport.
+    std::optional<float> partyJumpLandingMaxZ;
+
+    bool IsVerifiedPartyLanding(float px, float py, float pz, bool inMotion) const
+    {
+        if (!partyJumpLandingMaxZ || inMotion || pz > *partyJumpLandingMaxZ)
+            return false;
+        float const dx = px - x, dy = py - y, dz = pz - z;
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
+    }
 
     // --- UseGameObject only -----------------------------------------------
     // SKIP the click (report Done without Use()) when the map's InstanceScript
@@ -553,6 +568,11 @@ struct DungeonEvent
     DcDifficultyGate gate{DcDifficultyGate::Any};
 
     std::vector<EventStep> steps;
+
+    EventStep const* VerifiedPartyJump() const
+    {
+        return !steps.empty() && steps.back().partyJumpLandingMaxZ ? &steps.back() : nullptr;
+    }
 
     // Required => a Blocked/timed-out step stalls the run for the human;
     // Optional => such a step is skipped and the clear advances anyway (used for
@@ -722,8 +742,10 @@ struct DungeonEvent
     // steps (MoveTo / RawPath / Jump) from its own position, the leader first and
     // the followers released one at a time behind it (DcChainRelease: a follower
     // starts once the bot ahead of it has cleared the first off-mesh step, so
-    // two bots never share a stone top), each driving its own copy of the chain
-    // (DcChainState, DcPartyWideChain). Non-movement steps stay leader-only.
+    // two bots never share a stone top). A verified single jump to a shared
+    // shelf releases all followers when the tank lands instead. Each drives its
+    // own copy of the chain (DcChainState, DcPartyWideChain); non-movement steps
+    // stay leader-only.
     // The follow-tank action yields to the chain driver while a follower's chain
     // is active, exactly as it yields to the leader's DropInHole today.
     //
@@ -864,6 +886,9 @@ public:
     // EventStep::jumpSpeedZ). Chain it right after the hop it tunes:
     //   .Jump(x, y, z, 1.5f).JumpSpeedZ(5.0f)
     EventBuilder& JumpSpeedZ(float speedZ);
+    // Final PartyWide Jump only, following a MoveTo to its takeoff pad.
+    // Require a settled landing on the lower shelf with no teleport fallback.
+    EventBuilder& VerifyPartyJumpBelow(float maxZ);
     // Drive an authored polyline verbatim (see EventStepKind::RawPath): a raw
     // spline through `pts` from wherever the bot stands, Done within
     // `arriveRadius` (3D) of the last point. Chain .Swim() for a submerged leg.
@@ -966,6 +991,8 @@ public:
     // EventStep::engage.
     EventBuilder& KillCreatureEngage(uint32 creatureEntry, uint32 count = 1,
                                      float searchRadius = 0.0f);
+    // Limit the preceding KillCreature step's gate and seek to summons.
+    EventBuilder& SummonsOnly();
     // Bar the LAST-added engage step from the combat-side stealth-breaker's
     // "arm from any engage step" fallback. Chain it right after the step:
     //   .KillCreatureEngage(boss, 1, 130).EngageOnlyWhenActive()

@@ -412,7 +412,7 @@ void DungeonClearStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         { NextAction("drink", DcRel::NeedsRest) }));
     triggers.push_back(new TriggerNode(
         "dungeon clear needs eat",
-        { NextAction("food", DcRel::NeedsRest) }));
+        { NextAction("eat", DcRel::NeedsRest) }));
 
     // Keep the DC loot policy (quality floor / IgnoreChests) enforced for the
     // WHOLE party while the run is PAUSED — leader and followers alike. The

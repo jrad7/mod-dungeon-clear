@@ -20,6 +20,7 @@ class Unit;
 class Creature;
 class Map;
 struct DungeonBossInfo;
+struct ScriptedPullStage;
 struct EventStep;
 struct DungeonEvent;
 struct DungeonEventProgress;
@@ -152,13 +153,25 @@ protected:
     // inherits the skirt without its own copy.
     bool EngageDirect(Unit* target);
 
-    // Drive the ACTIVE objective's KillCreature-ENGAGE step (KillCreatureEngage):
-    // find the nearest reachable live creature of the step's entry and EngageDirect
-    // it (long-range walk-in + Attack — no visibility gate, so it breaks a stealthed
-    // target's stealth on the first swing). Returns true when it owned the tick
-    // (moved/attacked); false when there is no active engage step or no reachable
-    // creature of its entry. Shared by the non-combat objective driver and the
-    // combat-side stealth-sapper rung. See DungeonEventExecutor::ActiveEngageStep.
+    // Hold the tank out of `stage`'s pack while its gate boss can reach it
+    // (ScriptedPullStage::gate): walk to the stage's hold point and wait there,
+    // or for a stage without one stand still, stepping back first if the tank is
+    // inside the pack's aggro, and report the wait. Returns true when it held, so
+    // the caller owns the tick; false when the gate is open or `stage` has none.
+    // `pack` is a member of it, or null before one is resolved. Notes the hold on
+    // DcPullContext either way, which is what stops the pull's timers.
+    bool HoldForPatrolGate(ScriptedPullStage const& stage, Unit* pack);
+
+    // The tag leg of a latched gated stage while its gate boss can reach the pack: walk to the
+    // hold point and wait there, back to it if the tank is nearer the pack (DcPatrolGateLeg).
+    // True while it owns the tick; false when the gate is open or the pack already tagged.
+    bool DriveGatedTagLeg(ScriptedPullStage const& stage, Unit* pack, bool tagged, float arriveRadius);
+
+    // The walk to `stage`'s hold point and the wait on it, once the gate binds the tank.
+    bool HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius);
+
+    // Combat-side stealth breaker: match the trigger's nearest live target and
+    // engage it only if the route reaches its floor. See ObjectiveEngageStep.
     bool DriveObjectiveEngage();
 
     // Detour waypoint to approach `target` while skirting an ACTIVE room-aggro
