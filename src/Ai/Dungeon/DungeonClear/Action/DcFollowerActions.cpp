@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -28,6 +29,7 @@
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -1549,6 +1551,65 @@ bool DungeonClearAssistCampActionBase::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+    // One snapshot per move, shared by the ring and the close-on-target
+    // fallback. A detour outside the search area expands it, not every probe.
+    struct HealRouteCheck
+    {
+        Player* healer;
+        float ringExtent;
+        float scanned = 0.0f;
+        std::vector<Creature*> idle;
+
+        bool operator()(std::span<G3D::Vector3 const> path, float padding = 0.0f)
+        {
+            if (!healer->GetMap()->IsNonRaidDungeon())
+                return true;
+            if (path.size() < 2)
+                return false;
+
+            float extent = ringExtent;
+            for (auto const& p : path)
+                extent = std::max(extent, healer->GetExactDist2d(p.x, p.y));
+            extent += padding;
+            if (extent > scanned)
+            {
+                scanned = extent;
+                auto bystander = [&](Creature* c)
+                {
+                    return c->IsAlive() && !c->IsInCombat() && !c->IsEngaged() && !c->IsInEvadeMode() &&
+                           !c->IsCritter() && !c->IsTotem() && !c->IsCivilian() && !c->IsTrigger() &&
+                           !c->IsCombatDisallowed() && !c->IsImmuneToPC() && c->HasReactState(REACT_AGGRESSIVE) &&
+                           !c->IsNeutralToAll() && !DcEngageGeometry::IsDisplayedDead(c) && c->IsHostileTo(healer);
+                };
+                idle.clear();
+                Acore::CreatureListSearcher<decltype(bystander)> searcher(healer, idle, bystander);
+                Cell::VisitObjects(healer, searcher, extent + healer->GetMap()->GetVisibilityRange());
+            }
+
+            for (Creature* c : idle)
+            {
+                // Use the creature's actual notice range, not the tank's padded
+                // pull-avoidance margin. An unnecessary refusal can cost a heal.
+                float const radius = c->GetAggroRange(healer) + c->m_CombatDistance;
+                float const zLimit = c->CanFly() ? radius : CREATURE_Z_ATTACK_RANGE + c->m_CombatDistance +
+                    c->GetObjectSize() + healer->GetObjectSize();
+                auto visible = [&](G3D::Vector3 const& p)
+                {
+                    // IsWithinLOS adds the observer's height at both ends.
+                    return c->IsWithinLOS(p.x, p.y, p.z + healer->GetCollisionHeight() - c->GetCollisionHeight());
+                };
+                if (DcHealRoute::EntersAggro(path, {c->GetPositionX(), c->GetPositionY(), c->GetPositionZ()},
+                                             radius + padding, zLimit + padding,
+                                             c->GetSightRange(healer) + healer->GetObjectSize() + padding, visible))
+                    return false;
+            }
+            return true;
+        }
+    };
+}
+
 bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
 {
     // The leader tank, non-null only on an active run (gated again by the trigger).
@@ -1575,6 +1636,13 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
     else
         anchorUnit = DcTargeting::LeaderFightAnchor(bot, context, tank, anchorPos);
 
+    // Pre-positioning can wait for a safe route. Beyond the hard tether the
+    // healer must reconnect even if that means running through another pack.
+    bool const preposition = isHealer && !isMelee && map->IsNonRaidDungeon() &&
+        !bot->GetTransport() && !bot->GetVehicle() &&
+        bot->GetExactDist2d(tank) <= DcSettings::GetFloat(bot, "CombatRegroupDistance");
+    HealRouteCheck route{bot, 0.0f, 0.0f, {}};
+
     // Role-range standoff ring. Ranged DPS: 0.8x spell range (inside range so target
     // wobble doesn't drop it back out). Healer: max(5, 0.6x heal range) — the same
     // band HealReposition parks a healer in, so the two never disagree. Melee has no
@@ -1598,7 +1666,14 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
             maxRadius = spellRange;
             ringRadius = spellRange * 0.8f;
         }
-        sampled = FindStandoffPoint(map, anchorPos, ringRadius, maxRadius, x, y, z);
+        if (preposition)
+        {
+            route.ringExtent = bot->GetExactDist2d(tank) + maxRadius;
+            sampled = FindStandoffPoint(map, anchorPos, ringRadius, maxRadius, x, y, z,
+                                        nullptr, 0.0f, std::ref(route));
+        }
+        else
+            sampled = FindStandoffPoint(map, anchorPos, ringRadius, maxRadius, x, y, z);
     }
 
     // Fallback: no ring point validated (tight geometry, snap misses), or a melee.
@@ -1626,6 +1701,13 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
         x = close.GetPositionX();
         y = close.GetPositionY();
         z = close.GetPositionZ();
+        if (preposition)
+        {
+            // The shortened destination can take a different route than the tank.
+            PathGenerator gen(bot);
+            if (!gen.CalculatePath(x, y, z, false) || gen.GetPathType() != PATHFIND_NORMAL || !route(gen.GetPath()))
+                return false;
+        }
     }
 
     // Re-issue guard: the trigger latches and re-fires every tick, but re-plotting a
@@ -1667,70 +1749,34 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
     // costs the reconnect nothing — the trigger stays latched and re-plots next tick —
     // and hands the tick back to the rotation, which is the whole point of the rung
     // sitting below stock combat movement.
+    uint32 const previousMove = preposition ? bot->movespline->GetId() : 0;
     if (!DcMoveTo(map->GetId(), x, y, z, /*idle*/ false, /*react*/ false,
                   /*normal_only*/ false, /*exact_waypoint*/ false, prio))
         return false;
 
+    // Stock movement can reroute the request. Inspect only this action's new
+    // spline, never interrupt a prior move or externally controlled motion.
+    if (preposition && bot->movespline->GetId() != previousMove && !bot->movespline->Finalized() &&
+        bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE)
+    {
+        auto const& spline = bot->movespline->_Spline();
+        std::span<G3D::Vector3 const> const controls(spline.getPoints());
+        auto const path = controls.subspan(spline.first(), spline.last() - spline.first() + 1);
+        float const padding = spline.mode() == Movement::SplineBase::ModeCatmullrom
+            ? DcHealRoute::CurvePadding(controls) : 0.0f;
+        if (!route(path, padding))
+        {
+            bot->StopMoving();
+            bot->GetMotionMaster()->Clear(false);
+            DcMovement::ReleaseMoveLock(bot);
+            _lastDestValid = false;
+            return false;
+        }
+    }
+
     _lastDest = Position(x, y, z, 0.0f);
     _lastDestValid = true;
     return true;
-}
-
-namespace
-{
-    // One snapshot per reposition, shared by the ring and the close-on-target
-    // fallback. A detour outside the search area expands it, not every probe.
-    struct HealRouteCheck
-    {
-        Player* healer;
-        float ringExtent;
-        float scanned = 0.0f;
-        std::vector<Creature*> idle;
-
-        bool operator()(Movement::PointsArray const& path)
-        {
-            if (!healer->GetMap()->IsNonRaidDungeon())
-                return true;
-            if (path.size() < 2)
-                return false;
-
-            float extent = ringExtent;
-            for (auto const& p : path)
-                extent = std::max(extent, healer->GetExactDist2d(p.x, p.y));
-            if (extent > scanned)
-            {
-                scanned = extent;
-                auto bystander = [&](Creature* c)
-                {
-                    return c->IsAlive() && !c->IsInCombat() && !c->IsEngaged() && !c->IsInEvadeMode() &&
-                           !c->IsCritter() && !c->IsTotem() && !c->IsCivilian() && !c->IsTrigger() &&
-                           !c->IsCombatDisallowed() && !c->IsImmuneToPC() && c->HasReactState(REACT_AGGRESSIVE) &&
-                           !c->IsNeutralToAll() && !DcEngageGeometry::IsDisplayedDead(c) && c->IsHostileTo(healer);
-                };
-                idle.clear();
-                Acore::CreatureListSearcher<decltype(bystander)> searcher(healer, idle, bystander);
-                Cell::VisitObjects(healer, searcher, extent + healer->GetMap()->GetVisibilityRange());
-            }
-
-            for (Creature* c : idle)
-            {
-                // Use the creature's actual notice range, not the tank's padded
-                // pull-avoidance margin. An unnecessary refusal can cost a heal.
-                float const radius = c->GetAggroRange(healer) + c->m_CombatDistance;
-                float const zLimit = c->CanFly() ? radius : CREATURE_Z_ATTACK_RANGE + c->m_CombatDistance +
-                    c->GetObjectSize() + healer->GetObjectSize();
-                auto visible = [&](G3D::Vector3 const& p)
-                {
-                    // IsWithinLOS adds the observer's height at both ends.
-                    return c->IsWithinLOS(p.x, p.y, p.z + healer->GetCollisionHeight() - c->GetCollisionHeight());
-                };
-                if (DcHealRoute::EntersAggro(path, {c->GetPositionX(), c->GetPositionY(), c->GetPositionZ()},
-                                             radius, zLimit, c->GetSightRange(healer) + healer->GetObjectSize(), visible))
-                    return false;
-            }
-            return true;
-        }
-    };
 }
 
 bool DungeonClearHealRepositionAction::Execute(Event /*event*/)

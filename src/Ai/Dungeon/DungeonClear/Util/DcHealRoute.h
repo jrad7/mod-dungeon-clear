@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "G3D/Vector3.h"
@@ -33,6 +34,21 @@ namespace DcHealRoute
         return std::nullopt;
     }
 
+    // A Catmull-Rom leg can bow away from the chord we check. Its deviation
+    // is bounded by the largest change of adjacent steps times max(t(1-t)/2).
+    // Include the two virtual controls for the first and last tangents.
+    inline float CurvePadding(std::span<G3D::Vector3 const> controls)
+    {
+        float largestSq = 0.0f;
+        for (std::size_t i = 1; i + 1 < controls.size(); ++i)
+        {
+            auto const incoming = controls[i] - controls[i - 1];
+            auto const outgoing = controls[i + 1] - controls[i];
+            largestSq = std::max(largestSq, (outgoing - incoming).squaredLength());
+        }
+        return 0.125f * std::sqrt(largestSq);
+    }
+
     // Clip the leg to the part strictly inside a sphere (or a circle for sight).
     // A pair of safe vertices can still graze a pack between them.
     inline bool Clip(G3D::Vector3 const& offset, G3D::Vector3 const& delta, float radius, float& lo, float& hi)
@@ -54,8 +70,8 @@ namespace DcHealRoute
     // Creature::CanStartAttack uses centre distance and a separate vertical
     // limit. Sight is horizontal. Test their overlap, not the endpoint or the
     // straight chord to it. Only spend LOS rays on the exposed part of a leg.
-    template <typename Visible>
-    bool EntersAggro(std::vector<G3D::Vector3> const& path, G3D::Vector3 const& mob,
+    template <typename Visible, typename Path = std::vector<G3D::Vector3>>
+    bool EntersAggro(Path const& path, G3D::Vector3 const& mob,
                      float radius, float zLimit, float sight, Visible visible)
     {
         if (radius <= 0.0f || sight <= 0.0f)

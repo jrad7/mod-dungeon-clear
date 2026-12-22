@@ -314,6 +314,19 @@ TEST(DungeonClearHealRepositionTest, DoorwayAtEitherEdgeOfNoticeRange)
     }
 }
 
+TEST(DungeonClearHealRepositionTest, RegroupSplineCanBowIntoAnIdlePack)
+{
+    // The walked chord clears the mob by half a yard. The two tangents
+    // bend the midpoint one yard toward it. Neither virtual point is walked.
+    Vector3 const controls[] = {{-12, 8, 0}, {-4, 0, 0}, {4, 0, 0}, {12, 8, 0}};
+    auto const chord = std::span(controls).subspan(1, 2);
+    Vector3 const mob(0, -5.5f, 0);
+    float const padding = DcHealRoute::CurvePadding(controls);
+    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(chord, mob, 5 + padding, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, {0, -6.5f, 0}, 5 + padding, 4, 50, clearSight));
+}
+
 TEST(DungeonClearHealRepositionTest, GrazingContactBetweenWaypoints)
 {
     EXPECT_TRUE(DcHealRoute::EntersAggro({{-5.5f, 4.99f, 0}, {5.5f, 4.99f, 0}},
