@@ -7,6 +7,7 @@
 
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
@@ -137,6 +138,42 @@ namespace
         return b;
     }
 
+    // The longest gap between two looks that still counts as continuous waiting.
+    constexpr uint32 STRAND_LOOK_CAP_MS = 5000;
+
+    // A gated stage is keeping the driver away from the camp on purpose: its gate holds right now
+    // (the tag leg noted a hold this tick), for a row this run latched, with the pull's target
+    // untagged. See DcPatrolGateStrandWait.
+    bool GatedWaitActive(Player* tank, DcPullContext const& pull)
+    {
+        if (pull.scriptedStage < 0 || (pull.phase != DcPullPhase::Forming && pull.phase != DcPullPhase::Advancing))
+            return false;
+        ScriptedPullStage const* const stage = ScriptedPullRegistry::Find(tank->GetMapId(), pull.scriptedStage);
+        return DcPatrolGateStrandWait(stage && stage->gateBossEntry, pull.gateHeldSince != 0,
+                                      !pull.pullTarget.IsEmpty() && pull.tagTarget == pull.pullTarget);
+    }
+
+    // Is a bot member out of reach of both the driver and the camp? Such a one is stranded
+    // whatever the driver is waiting for.
+    bool StrandedBeyondCamp(Player* anchor, DcPullContext const& pull, float reach)
+    {
+        if (!pull.HasCamp())
+            return true;
+        Group* const group = anchor->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const member = ref->GetSource();
+            if (!member || member == anchor || !member->IsInWorld() || !member->IsAlive() ||
+                member->GetMapId() != anchor->GetMapId() || !GET_PLAYERBOT_AI(member))
+                continue;
+            if (anchor->GetDistance(member) > reach && member->GetDistance(pull.camp) > reach)
+                return true;
+        }
+        return false;
+    }
+
     struct Driver
     {
         Player* clockOwner = nullptr;  // whose tick runs this
@@ -238,6 +275,23 @@ namespace DcStrandedRecovery
             partyEngaged || DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress);
         if (progressed || run.progress.stampMs == 0)
             DcRunProgress::Stamp(run.progress, now);
+
+        // The wait of a gated stage is not a strand: its driver stands far from the camp on
+        // purpose, and the followers at the camp are where they should be.
+        {
+            DcPullContext& pull =
+                leaderAI->GetAiObjectContext()->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+            if (!GatedWaitActive(driver.anchor, pull))
+                pull.strandLookMs = 0;
+            else
+            {
+                if (!StrandedBeyondCamp(driver.anchor, pull, bounds.maxSpread))
+                    run.progress.stampMs = DcPatrolGateStrandStamp(
+                        run.progress.stampMs,
+                        DcPatrolGateStrandShift(pull.strandLookMs, now, STRAND_LOOK_CAP_MS), now);
+                pull.strandLookMs = now;
+            }
+        }
 
         DcStrandedDecision::Inputs in;
         in.enabled = true;

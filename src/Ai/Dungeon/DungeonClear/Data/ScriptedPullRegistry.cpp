@@ -9,6 +9,7 @@
 #include <cmath>
 #include <optional>
 
+#include "Creature.h"
 #include "Player.h"
 #include "Position.h"
 #include "Unit.h"
@@ -492,6 +493,120 @@ namespace
     // between the spawns and the cylinder's authored centre.
     float constexpr MGT_ROT_ZBAND  = 10.0f;
 
+    // --- Blackwing Lair (469) — the rooms before Ebonroc ------------------------
+    //
+    // Raids empty these rooms pack by pack, away from the drake, and take the Wyrmguards
+    // with a ranged tag so he stays down. The dynamic verdict reads three Wyrmguards as under
+    // the Leeroy ceiling and walks the tank to 22yd with the room's other packs alive behind
+    // it, so the rows are authored.
+    //
+    // The rooms are emptied in `order`. Every row after the east hall shares one arm
+    // anchor, so SelectOrder sees the whole chain and cannot skip a live pack.
+    //
+    // EBONROC PATROLS. His path (waypoints 857800) comes down the stairs to the ramp foot,
+    // 15yd from the Wyrmguards, and he walks it on his own timer. The tag spot is 21yd from
+    // the end of it, so the tag is safe only while he is up the ramp: the Wyrmguard row
+    // carries a gate on him and waits at a hold spot 28.5yd from it, with no time limit.
+    //
+    // THE WYRMGUARDS: a ranged tag from 27yd, the camp in the middle of the emptied ring
+    // room ~72yd from their homes. They run at 12yd/s, twice the tank, so a longer drag
+    // only gets the tank hit in the back. Krixix stands 6yd from one and his attack calls
+    // the pack, so he is one of its entries. The tag spot is 27yd from the nearest home, 3yd
+    // inside a 30yd opener, and 21yd from the foot, inside Ebonroc's 23yd (a walking level 60
+    // unit, measured), so it is reached only once the gate is open; the driver waits on the
+    // hold spot, 28.5yd from the foot.
+    uint32 constexpr BWL_MAP          = 469;
+    uint32 constexpr BWL_EBONROC      = 14601;
+    uint32 constexpr BWL_SPELLBINDER  = 12457;
+    uint32 constexpr BWL_WARLOCK      = 12459;
+    uint32 constexpr BWL_WYRMGUARD    = 12460;
+    uint32 constexpr BWL_OVERSEER     = 12461;
+    uint32 constexpr BWL_TECHNICIAN   = 13996;
+    uint32 constexpr BWL_KRIXIX       = 14401;
+
+    float constexpr BWL_RAMP_CAMP_X = -7494.1f, BWL_RAMP_CAMP_Y = -930.1f, BWL_RAMP_CAMP_Z = 457.7f;
+    float constexpr BWL_RING_ARM_X = -7475.0f, BWL_RING_ARM_Y = -915.0f, BWL_RING_ARM_Z = 462.0f;
+    // The foot of Ebonroc's stairs, where his path ends; the same point mod-playerbots PR #3020
+    // holds on.
+    float constexpr BWL_EBONROC_FOOT_X = -7414.41f, BWL_EBONROC_FOOT_Y = -963.30f, BWL_EBONROC_FOOT_Z = 466.54f;
+    // Pull only once he is this far from the foot and walking away from it.
+    float constexpr BWL_EBONROC_CLEARANCE = 20.0f;
+
+    struct BwlRow
+    {
+        uint32 order;
+        char const* name;
+        float standX, standY, standZ;
+        float packX, packY, packZ, packRadius, packZBand;
+        float campX, campY, campZ;
+        float armX, armY, armZ, armRadius;
+        std::vector<uint32> entries;
+        bool gated;
+        float waitX = 0.0f, waitY = 0.0f, waitZ = 0.0f;
+    };
+
+    void AddBlackwingLairRows(std::vector<ScriptedPullStage>& t)
+    {
+        std::vector<uint32> const room = {BWL_SPELLBINDER, BWL_WARLOCK, BWL_OVERSEER, BWL_TECHNICIAN};
+
+        BwlRow const rows[] = {
+            // Four Overseers and a Wyrmguard, which the dynamic verdict walks into.
+            {0, "Blackwing Lair — the east hall pack",
+             -7490.0f, -1000.0f, 449.25f, -7455.0f, -992.0f, 449.9f, 14.0f, 6.0f,
+             -7520.0f, -1025.0f, 449.2f,
+             -7505.0f, -1012.0f, 449.3f, 35.0f, {BWL_WYRMGUARD, BWL_OVERSEER}, false},
+            {1, "Blackwing Lair — the ramp pack",
+             -7484.0f, -935.0f, 457.7f, -7512.0f, -922.0f, 458.0f, 26.0f, 5.0f,
+             -7484.5f, -962.5f, 449.8f,
+             BWL_RING_ARM_X, BWL_RING_ARM_Y, BWL_RING_ARM_Z, 45.0f, room, false},
+            {2, "Blackwing Lair — the north hall pack",
+             -7480.0f, -904.0f, 464.0f, -7468.0f, -873.0f, 465.0f, 26.0f, 6.0f,
+             BWL_RAMP_CAMP_X, BWL_RAMP_CAMP_Y, BWL_RAMP_CAMP_Z,
+             BWL_RING_ARM_X, BWL_RING_ARM_Y, BWL_RING_ARM_Z, 45.0f, room, false},
+            {3, "Blackwing Lair — Ebonroc's ring room, near pack",
+             -7473.0f, -900.0f, 463.9f, -7450.0f, -944.0f, 465.0f, 28.0f, 6.0f,
+             BWL_RAMP_CAMP_X, BWL_RAMP_CAMP_Y, BWL_RAMP_CAMP_Z,
+             BWL_RING_ARM_X, BWL_RING_ARM_Y, BWL_RING_ARM_Z, 45.0f, room, false},
+            {4, "Blackwing Lair — Ebonroc's ring room, far pack",
+             -7455.0f, -900.0f, 465.6f, -7411.0f, -913.0f, 465.0f, 28.0f, 6.0f,
+             BWL_RAMP_CAMP_X, BWL_RAMP_CAMP_Y, BWL_RAMP_CAMP_Z,
+             BWL_RING_ARM_X, BWL_RING_ARM_Y, BWL_RING_ARM_Z, 45.0f, room, false},
+            {5, "Blackwing Lair — the Wyrmguards before Ebonroc",
+             // The tag spot: 27yd from the nearest home, in sight of it, inside a 30yd opener and
+             // outside the ~23yd a walking unit is engaged at. Taken only once the gate is open.
+             -7420.50f, -942.99f, 465.15f, -7395.0f, -958.0f, 465.1f, 14.0f, 6.0f,
+             -7445.0f, -905.0f, 465.3f,
+             BWL_RING_ARM_X, BWL_RING_ARM_Y, BWL_RING_ARM_Z, 45.0f, {BWL_WYRMGUARD, BWL_KRIXIX}, true,
+             // The hold spot: 5.5yd outside Ebonroc's aggro at the foot (28.5yd from it), 33yd
+             // from the pack. z is the floor the homes stand on, not measured from the navmesh.
+             -7422.60f, -936.00f, 465.15f},
+        };
+        for (BwlRow const& r : rows)
+        {
+            ScriptedPullStage s;
+            s.mapId      = BWL_MAP;
+            s.bossEntry  = BWL_EBONROC;
+            s.order      = r.order;
+            s.name       = r.name;
+            s.campX      = r.campX;  s.campY  = r.campY;  s.campZ  = r.campZ;
+            s.standX     = r.standX; s.standY = r.standY; s.standZ = r.standZ;
+            s.packX      = r.packX;  s.packY  = r.packY;  s.packZ  = r.packZ;
+            s.packRadius = r.packRadius;
+            s.packZBand  = r.packZBand;
+            s.armX       = r.armX;   s.armY   = r.armY;   s.armZ   = r.armZ;
+            s.armRadius  = r.armRadius;
+            s.entries    = r.entries;
+            s.waitX      = r.waitX;  s.waitY  = r.waitY;  s.waitZ  = r.waitZ;
+            if (r.gated)
+            {
+                s.gateBossEntry = BWL_EBONROC;
+                s.gate = {BWL_EBONROC_FOOT_X, BWL_EBONROC_FOOT_Y, BWL_EBONROC_FOOT_Z,
+                          BWL_EBONROC_CLEARANCE, /*walkAway*/ true};
+            }
+            t.push_back(s);
+        }
+    }
+
     std::vector<ScriptedPullStage> const& Table()
     {
         static std::vector<ScriptedPullStage> const kStages = []
@@ -648,6 +763,8 @@ namespace
                 s.bodyPull   = r.bodyPull;
                 t.push_back(s);
             }
+
+            AddBlackwingLairRows(t);
 
             std::stable_sort(t.begin(), t.end(),
                              [](ScriptedPullStage const& a, ScriptedPullStage const& b)
@@ -841,4 +958,30 @@ bool ScriptedPullRegistry::IsStageTarget(ScriptedPullStage const& s, Unit const*
         return false;
     return IsPackEntry(s, u->GetEntry()) &&
            InPack(s, u->GetPositionX(), u->GetPositionY(), u->GetPositionZ());
+}
+
+bool ScriptedPullRegistry::GateHolds(Player* bot, AiObjectContext* ctx, ScriptedPullStage const& s)
+{
+    if (!bot || !ctx || !s.gateBossEntry)
+        return false;
+    Creature const* const boss = DcTargeting::GetLiveBoss(bot, ctx, s.gateBossEntry);
+    if (!boss)
+        return false;
+    return DcPatrolGateHolds(s.gate, {boss->IsAlive(), boss->IsInCombat(), boss->isMoving(),
+                                      boss->GetPositionX(), boss->GetPositionY(), boss->GetOrientation()});
+}
+
+ScriptedPullStage const* ScriptedPullRegistry::GatedStageAt(uint32 mapId, uint32 entry, float x, float y, float z)
+{
+    for (ScriptedPullStage const& s : Table())
+        if (s.gateBossEntry && s.mapId == mapId && IsPackEntry(s, entry) && InPack(s, x, y, z))
+            return &s;
+    return nullptr;
+}
+
+ScriptedPullStage const* ScriptedPullRegistry::GatedStageOf(Unit const* u)
+{
+    if (!u)
+        return nullptr;
+    return GatedStageAt(u->GetMapId(), u->GetEntry(), u->GetPositionX(), u->GetPositionY(), u->GetPositionZ());
 }

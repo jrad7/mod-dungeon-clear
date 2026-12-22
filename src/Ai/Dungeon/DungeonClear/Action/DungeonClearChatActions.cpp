@@ -575,6 +575,8 @@ bool DcStatusAction::Execute(Event event)
             << ". Skipped: " << skipped.size() << ".";
         if (!stall.empty())
             msg << " Stalled: " << stall;
+        if (std::string const wait = DcStatusPublisher::GateWaitDetail(botAI); !wait.empty())
+            msg << " " << wait;
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + msg.str());
     }
 

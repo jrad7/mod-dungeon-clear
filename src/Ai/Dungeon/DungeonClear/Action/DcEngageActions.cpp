@@ -41,6 +41,8 @@
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/NavmeshSnap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproachIo.h"
@@ -329,12 +331,163 @@ namespace
         return best;
     }
 
+    // How often a held patrol gate says so in the pull trace.
+    constexpr uint32 DC_PATROL_GATE_TRACE_MS = 5000;
+    // Past the pack's aggro edge the tank stops stepping back, so the step ends outside it.
+    constexpr float DC_PATROL_GATE_STEP_MARGIN = 2.0f;
+    // The step-back point must snap to the navmesh this close, on the tank's own level.
+    constexpr float DC_PATROL_GATE_SNAP_RADIUS = 5.0f;
+    constexpr float DC_PATROL_GATE_SNAP_MAX_DZ = 3.0f;
+
+}
+
+namespace
+{
+    // A move back to the hold point or away from the pack starts from a stop: the hold before it left a
+    // wait that refuses a move. Once per move, so a move under way is not cancelled every tick.
+    void StopBeforeGateMove(Player* bot, AiObjectContext* context)
+    {
+        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        if (pull.gateMoving)
+            return;
+        pull.gateMoving = true;
+        DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+        DcMovement::ClearMovementWait(bot);
+    }
+
+    // Does `stage`'s gate bind the tank now? Keeps the hold bookkeeping (held time, status, trace).
+    bool PatrolGateBinds(Player* bot, AiObjectContext* context, ScriptedPullStage const& stage, Unit* pack)
+    {
+        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        uint32 const now = getMSTime();
+        // Only a fight on the pack frees the tank: it is already on someone. The tank's own combat
+        // flag does not, since a stray or the tail of the last pack would let it tag.
+        Unit* const victim = bot->GetVictim();
+        bool const packEngaged =
+            (pack && pack->IsInCombat()) ||
+            (victim && victim->IsInCombat() && ScriptedPullRegistry::GatedStageOf(victim) == &stage);
+        bool const holds = DcPatrolGateBinds(ScriptedPullRegistry::GateHolds(bot, context, stage), packEngaged);
+        pull.NoteGateHold(holds, now);
+        if (!holds)
+        {
+            pull.gateMoving = false;
+            return false;
+        }
+
+        pull.gateWaitMs = now;
+        pull.gateWaitEntry = stage.gateBossEntry;
+        if (!pull.gateTraceMs || now - pull.gateTraceMs >= DC_PATROL_GATE_TRACE_MS)
+        {
+            pull.gateTraceMs = now;
+            DC_PULL_TRACE("[DC:{}] patrol gate: stage [{}] waits for boss {} to walk away", bot->GetName(),
+                          stage.name ? stage.name : "?", stage.gateBossEntry);
+        }
+        return true;
+    }
+}
+
+bool DungeonClearEngageActionBase::DriveGatedTagLeg(ScriptedPullStage const& stage, Unit* pack, bool tagged,
+                                                    float arriveRadius)
+{
+    if (!PatrolGateBinds(bot, context, stage, pack) || tagged)
+        return false;
+
+    // The walk to the tag spot starts from the hold point once the gate opens, and over again
+    // whenever it closes.
+    return HoldOnHoldPoint(stage, pack, arriveRadius);
+}
+
+bool DungeonClearEngageActionBase::HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius)
+{
+    // The tank waits, as a player does, on the hold point: outside the gate boss's reach.
+    float hx, hy, hz;
+    stage.HoldPoint(hx, hy, hz);
+    Position const hold(hx, hy, hz);
+    float const toHold = bot->GetExactDist(&hold);
+    bool const nearer = pack && bot->GetExactDist2d(pack) < hold.GetExactDist2d(pack);
+    // The tank leaves any stand spot it held, so its time there starts over.
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().scriptedAtStandMs = 0;
+    switch (DcPatrolGateLeg(true, toHold, nearer, /*tagged*/ false, arriveRadius))
+    {
+        case DcGateLeg::WalkToHold:
+        case DcGateLeg::BackToHold:
+        {
+            StopBeforeGateMove(bot, context);
+            bool const moved = DcMoveTo(bot->GetMapId(), hold.GetPositionX(), hold.GetPositionY(),
+                                        hold.GetPositionZ(), /*idle*/ false, /*react*/ false,
+                                        /*normal_only*/ false, /*exact_waypoint*/ false,
+                                        MovementPriority::MOVEMENT_COMBAT);
+            if (moved || bot->isMoving() || DcMoveDeferred(MovementPriority::MOVEMENT_COMBAT))
+                return true;
+            break;
+        }
+        case DcGateLeg::WaitAtHold:
+        case DcGateLeg::Proceed:
+            break;
+    }
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().gateMoving = false;
+    DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+    DcMovement::ClearMovementWait(bot);
+    if (pack)
+        DcFaceIfNeeded(bot, pack);
+    return true;
+}
+
+bool DungeonClearEngageActionBase::HoldForPatrolGate(ScriptedPullStage const& stage, Unit* pack)
+{
+    if (!PatrolGateBinds(bot, context, stage, pack))
+        return false;
+
+    // A row with a hold point waits on it, wherever the tank stands.
+    if (stage.HasWaitPoint())
+        return HoldOnHoldPoint(stage, pack, DC_SCRIPTED_PULL_POINT_ARRIVE);
+
+    // Standing still inside the pack's aggro waits for the boss and the pack together, so step
+    // straight away from the nearest member of the pack. No walkable point there: stand.
+    Position const here(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    Unit* const nearest = DcTargeting::NearestHostileNearPoint(bot, context, stage.packX, stage.packY, stage.packZ,
+                                                               stage.packRadius, stage.packZBand, &stage.entries, &here);
+    Creature const* const creature = nearest ? nearest->ToCreature() : nullptr;
+    if (creature)
+    {
+        float const edge = creature->GetAggroRange(bot) + DC_PATROL_GATE_STEP_MARGIN;
+        float const away = bot->GetExactDist2d(nearest);
+        if (away < edge)
+        {
+            float const len = std::max(away, 0.1f);
+            float const f = (edge + DC_PATROL_GATE_STEP_MARGIN) / len;
+            float const x = nearest->GetPositionX() + (bot->GetPositionX() - nearest->GetPositionX()) * f;
+            float const y = nearest->GetPositionY() + (bot->GetPositionY() - nearest->GetPositionY()) * f;
+            float const z = bot->GetPositionZ();
+            NavmeshSnap::Result const snap = NavmeshSnap::Snap(bot, x, y, z, DC_PATROL_GATE_SNAP_RADIUS);
+            if (snap.ok && std::fabs(snap.z - z) <= DC_PATROL_GATE_SNAP_MAX_DZ)
+            {
+                StopBeforeGateMove(bot, context);
+                bool const moved = DcMoveTo(bot->GetMapId(), snap.x, snap.y, snap.z, /*idle*/ false,
+                                            /*react*/ false, /*normal_only*/ false, /*exact_waypoint*/ false,
+                                            MovementPriority::MOVEMENT_COMBAT);
+                if (moved || bot->isMoving() || DcMoveDeferred(MovementPriority::MOVEMENT_COMBAT))
+                    return true;
+            }
+        }
+    }
+
+    context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().gateMoving = false;
+    DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+    DcMovement::ClearMovementWait(bot);
+    if (pack)
+        DcFaceIfNeeded(bot, pack);
+    return true;
 }
 
 bool DungeonClearEngageActionBase::EngageDirect(Unit* target)
 {
     if (!target || !target->IsInWorld() || !target->IsAlive())
         return false;
+
+    if (ScriptedPullStage const* const gated = ScriptedPullRegistry::GatedStageOf(target))
+        if (HoldForPatrolGate(*gated, target))
+            return true;
 
     bool const melee = botAI->IsMelee(bot);
     float const attackRange = melee
@@ -797,6 +950,13 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
         else if (fresh && fresh != sticky && fresh->IsInCombat() && !sticky->IsInCombat())
             target = fresh;
     }
+
+    // A gated pack waits for its boss before anything below can hand the tick to
+    // Advance's route glide, which walks the tank past the pack.
+    if (target)
+        if (ScriptedPullStage const* const gated = ScriptedPullRegistry::GatedStageOf(target))
+            if (HoldForPatrolGate(*gated, target))
+                return true;
 
     // A target whose walk-in was given up (EngageWalkGivenUp below) is left to
     // Advance until the give-up lapses; the trigger may well keep naming it.
