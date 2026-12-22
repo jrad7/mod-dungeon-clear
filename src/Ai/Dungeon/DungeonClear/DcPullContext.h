@@ -6,6 +6,7 @@
 #ifndef _PLAYERBOT_DCPULLCONTEXT_H
 #define _PLAYERBOT_DCPULLCONTEXT_H
 
+#include <optional>
 #include <vector>
 
 #include "ObjectGuid.h"
