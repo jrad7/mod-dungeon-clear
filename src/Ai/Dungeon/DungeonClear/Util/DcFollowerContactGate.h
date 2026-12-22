@@ -20,7 +20,28 @@ namespace DcFollowerContactGate
     constexpr std::uint32_t RetryMs = 500;
     constexpr std::uint32_t QuietMs = 2 * HoldMs;
 
-    enum class Decision { Continue, Hold, Timeout };
+    enum class Decision { Hold, SkipTimeout, SkipTankYield };
+
+    struct NoticeState
+    {
+        bool aggressive;
+        bool engaged = false;
+        bool evading = false;
+        bool trigger = false;
+        bool totem = false;
+        bool critter = false;
+        bool civilian = false;
+        bool neutral = false;
+        bool immune = false;
+        bool nonAttackable = false;
+    };
+
+    constexpr bool CanNotice(NoticeState const& state)
+    {
+        return state.aggressive && !state.engaged && !state.evading && !state.trigger &&
+            !state.totem && !state.critter && !state.civilian && !state.neutral &&
+            !state.immune && !state.nonAttackable;
+    }
 
     struct Pack
     {
@@ -30,35 +51,39 @@ namespace DcFollowerContactGate
         bool operator==(Pack const&) const = default;
 
         static constexpr Pack ForApproach(std::uint64_t tank, std::uint64_t tagTarget,
-                                          std::uint64_t decisionTarget, std::uint32_t instance)
+                                          std::uint64_t decisionTarget, std::uint64_t directTarget,
+                                          std::uint32_t instance)
         {
-            return {tank, tagTarget ? tagTarget : decisionTarget, instance};
+            return {tank, tagTarget ? tagTarget : decisionTarget ? decisionTarget : directTarget, instance};
         }
     };
 
-    // One budget across loot and assist. Safe paths do not buy a new timeout;
-    // a new pack or a long quiet period can start a new episode.
+    // One budget per follower and approaching pack. Only an exposed path
+    // updates it; a new pack or a quiet period can start a new episode.
     struct Episode
     {
-        // Other guarded actions in the same tick must not launch around a veto.
-        bool RetryDeferred(Pack pack, std::uint32_t now) const
+        bool RetryDeferred(Pack pack, std::uint32_t now, bool tankWaitingForLoot) const
         {
-            return current && *current == pack && now - firstRisk < HoldMs && now - lastRisk < RetryMs;
+            // A tank now yielding to loot cannot advance to release the hold.
+            // Re-evaluate the path before skipping it rather than waiting out the retry.
+            return !tankWaitingForLoot && current && *current == pack &&
+                ElapsedMs(now) < HoldMs && now - lastRisk < RetryMs;
         }
 
-        Decision Evaluate(Pack pack, std::uint32_t now, bool exposed)
+        Decision EvaluateExposure(Pack pack, std::uint32_t now, bool tankWaitingForLoot)
         {
-            if (!exposed)
-                return Decision::Continue;
             if (!current || *current != pack || now - lastRisk >= QuietMs)
             {
                 current = pack;
                 firstRisk = now;
             }
             lastRisk = now;
-            return now - firstRisk < HoldMs ? Decision::Hold : Decision::Timeout;
+            if (tankWaitingForLoot)
+                return Decision::SkipTankYield;
+            return ElapsedMs(now) < HoldMs ? Decision::Hold : Decision::SkipTimeout;
         }
 
+        std::uint32_t ElapsedMs(std::uint32_t now) const { return now - firstRisk; }
         void Reset() { current.reset(); }
 
     private:

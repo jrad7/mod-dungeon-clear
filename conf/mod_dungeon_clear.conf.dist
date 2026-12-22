@@ -132,6 +132,17 @@ DungeonClear.RecordDecisions = 0
 DungeonClear.LootMinQuality = 0
 
 #
+#    DungeonClear.GuardFollowerLoot
+#        In non-raid dungeon clears, followers defer exposed loot walks until
+#        the tank makes contact. If the tank is waiting on loot, or a walk is
+#        still exposed after six seconds, temporarily skip that loot instead.
+#
+#        Default: 1 (enabled)
+#
+
+DungeonClear.GuardFollowerLoot = 1
+
+#
 #    DungeonClear.BetterLootRolling
 #        Master toggle for a set of improvements to mod-playerbots' automatic
 #        group-loot rolling. Off by default (stock rolling).
