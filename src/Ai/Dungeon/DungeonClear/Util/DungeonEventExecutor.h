@@ -168,6 +168,9 @@ public:
     static EventDriveOutcome Advance(DungeonEvent const& ev, DungeonEventProgress& prog,
                                      StepResult result, uint32 nowMs, uint32 defaultTimeoutMs);
 
+    // Longest gap between drives that still counts as continuous activity.
+    static uint32 EventStaleGapMs();
+
     // IMPURE driver: (re)initialise progress for `ev`, run the active step
     // against the live bot/world, and Advance(). Returns the driver outcome.
     static EventDriveOutcome Drive(Player* bot, AiObjectContext* context,
