@@ -11,8 +11,11 @@
 #include "Player.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+
+#include <unordered_set>
 
 // --- Razorfen Downs (map 129) — the GONG, CONDITIONAL + REPEATABLE --------
 // The first thing a party does in RFD: ring the gong (GO 148917) by the
@@ -20,22 +23,24 @@
 // wave (Tomb Fiends, then Tomb Reavers) and after the THIRD ring Tuten'kash
 // himself spawns. The gong's SmartAI disables it (GO_FLAG_NOT_SELECTABLE) the
 // instant it is rung and re-enables it only once the wave's deaths tick its
-// kill-counter — so the gong is self-pacing: a bot just rings it whenever it is
-// selectable again, and the server decides when the next wave (or the boss)
-// appears.
+// kill-counter — so the server decides when the next wave (or the boss) can be
+// summoned. A re-armed gong does not mean the party has recovered, so each ring
+// also waits for the ordinary between-pulls readiness check.
 //
 // Navigation is done by Tuten'kash's BOSS anchor, which sits ON the gong
 // (BossRosterRegistry): the tank travels to the gong exactly as it would to any
-// boss — the long-range pathfinder, dynamic-pull camps and combat take care
-// of the long approach. The event takes over near the gong to clear the room
-// and ring it.
+// boss — the long-range pathfinder, the dynamic-pull camps and the combat
+// handling all drive it, which a bespoke event move cannot (an event-driven
+// long haul fights the pull camp and never resets it — the live failure that
+// sank the earlier LongMoveTo). The event therefore needs NO long travel of its
+// own: once the tank is at the gong it clears the room, then rings.
 //
-// The gong is rung in place. Condition 4 gates the ring on the tank being AT
-// the gong (within range), the gong being selectable, and Tuten'kash absent —
-// so it fires only once boss-nav has delivered the tank, preempting the
-// boss-not-present stall (relevance 31 > 20). The anchor and the ring target are
-// the SAME point (the gong), so there is no tug-of-war between boss-nav and the
-// event.
+// Condition 4 gates the event on the tank being AT the gong (within range), the
+// gong being selectable, Tuten'kash absent and not skipped, and the party being
+// ready for a pull — so it fires only once boss-nav has delivered the tank,
+// preempting the boss-not-present stall (relevance 31 > 20). The anchor and the
+// ring target are the SAME point (the gong), so there is no tug-of-war between
+// boss-nav and the event.
 //
 // REPEATABLE so it re-fires for each of the three rings instead of latching
 // after the first; the gong's own selectable flag (condition 4) paces the rings
@@ -81,6 +86,10 @@ void RegisterRazorfenDownsEvents(std::vector<DungeonEvent>& out)
                       .PanelBeforeBoss(/*Tuten'kash*/ 7355)
                       // Dynamic pulls stand down here while the summon event is
                       // pending. Clear nearby trash before it can join a wave.
+                      // Condition 4 only holds within its ring range of the gong,
+                      // so the outer part of this radius is cleared by pulling
+                      // from there, not by walking out to it. The lower-hall
+                      // packs are beyond the radius and are left alone.
                       .ClearRadius(RFD_GONG_X, RFD_GONG_Y, RFD_GONG_Z, /*radius*/ 50.0f)
                       // searchRadius must cover condition 4's ring range (30yd)
                       // so a tank parked at the far edge still finds the gong and
@@ -140,6 +149,11 @@ namespace
             return false;
         InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
         if (inst && (inst->GetCompletedEncounterMask() & (1u << RFD_TUTENKASH_BIT)))
+            return false;
+        // `dc skip` retires this event only while it is due. Issued while the
+        // party is still recovering, it skips Tuten'kash instead; don't summon
+        // waves for a skipped boss once the party is ready again.
+        if (context->GetValue<std::unordered_set<uint32>&>(DcKey::Skipped)->Get().count(RFD_TUTENKASH))
             return false;
 
         // The gong must exist, be selectable (the previous wave is dead and its
@@ -204,7 +218,7 @@ void RegisterRazorfenDownsRoster(std::vector<BossRosterPatch>& t)
     // This is deliberate: it makes the boss navigation drive the tank to
     // the gong exactly as to any boss — long-range pathfinder, dynamic-pull
     // camps, combat — which is the robust travel an event step cannot do.
-    // The gong event then rings in place. While he is absent the tank
+    // The gong event then clears the room and rings. While he is absent the tank
     // arrives at the gong and the event (relevance 31) rings, preempting the
     // boss-not-present stall (relevance 20); once the third ring summons him
     // at his real spot (~80yd off) live-boss tracking retargets the engage
