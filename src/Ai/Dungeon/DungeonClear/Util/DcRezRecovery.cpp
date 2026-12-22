@@ -119,7 +119,6 @@ struct DcCorpseRunEpisode
     bool invalidPortal = false;
     bool wrongInstance = false;
     bool engaged = false;
-    bool instanceWiped = false;
     bool paused = false;
     bool stopRequested = false;
     std::optional<bool> requestedPause;
@@ -216,6 +215,13 @@ namespace
     bool AnyMemberEngaged(std::vector<Player*> const& players);
     bool CorpseAmongIdleHostiles(Player* corpse);
     bool RezBlockedByInstance(Player* p);
+
+    bool SupportsCorpseRun(Map const* map)
+    {
+        // Oculus has its own party regroup mechanic, which cannot recover
+        // an elected ghost still on the outdoor map.
+        return map && map->IsNonRaidDungeon() && map->GetId() != DcOculus::MAP_ID;
+    }
 
     bool TryStartCorpseRun(Player* bot, Player* owner, DcRunState& run,
                            std::vector<Player*> const& players, uint32 now)
@@ -324,7 +330,6 @@ namespace
              (runner->IsAlive() || e.portalEntered || e.phase >= Phase::Meet));
         signals.met = true;
         e.escortReady = true;
-        e.instanceWiped = true;
         for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
         {
             Player* p = ref->GetSource();
@@ -333,7 +338,6 @@ namespace
             signals.engaged |= DcCombatFlag::IsEngaged(p);
             if (p->IsAlive())
             {
-                e.instanceWiped = false;
                 if (p != runner && GET_PLAYERBOT_AI(p))
                 {
                     signals.survivor = true;
@@ -997,7 +1001,7 @@ namespace
         DcRunState& run = DcRun::Of(ownerAI);
         if (!run.enabled)
             return plan;
-        bool const corpseRunEnabled = bot->GetMap()->IsNonRaidDungeon() &&
+        bool const corpseRunEnabled = SupportsCorpseRun(bot->FindMap()) &&
                                       DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery");
         uint32 const now = getMSTime();
         if (run.paused)
@@ -1170,16 +1174,12 @@ namespace
         plan.verdict = DcRezDecision::Decide(in, members);
         bool const noRezzer = plan.verdict.reason == DcRezDecision::Reason::NoRezzer ||
                               plan.verdict.reason == DcRezDecision::Reason::NoRezzerInFight;
-        if (mutate && (!corpseRunEnabled || !noRezzer))
-            run.corpseRunTrail.clear();
+        if (mutate)
+            PreservePullTrail(corpseRunEnabled, run.corpseRunTrail, deadPull ? &deadPull->breadcrumbs : nullptr);
+        // Retire live pull state immediately. A subsequent healer death may
+        // still need the tank's trail, but not its old camp or pull target.
         if (deadPull)
-        {
-            // Retire live pull state immediately. Only a pending corpse run
-            // borrows the trail, and it cannot keep the old camp or pull target.
-            if (corpseRunEnabled && noRezzer && !deadPull->breadcrumbs.empty())
-                run.corpseRunTrail = std::move(deadPull->breadcrumbs);
             deadPull->Reset();
-        }
         if (mutate && !rezBlocked && CanStart(corpseRunEnabled, in, plan.verdict) &&
             TryStartCorpseRun(bot, owner, run, players, now))
         {
@@ -1423,7 +1423,9 @@ namespace DcCorpseRun
                 UpdateCorpseRun(group, owner, *run, e, now);
             else
                 SetPhase(owner, nullptr, e, {Phase::Abort, Reason::RunEnded}, now);
-            if (Active(e.phase))
+            EndAction const end = DecideEnd(e.phase, stop, cancelled,
+                cancelled && run->paused && owner->isDead());
+            if (end == EndAction::Wait)
                 continue;
 
             Player* runner = ObjectAccessor::FindPlayer(e.runner);
@@ -1435,21 +1437,22 @@ namespace DcCorpseRun
                     DcMovement::OwnsRunningEscort(p))
                     DcMovement::StopBot(p, DcMovement::Stop::Hold);
 
-            if (e.phase == Phase::Handoff || cancelled)
+            if (end == EndAction::Handoff || end == EndAction::ResumeAndHandoff)
             {
+                if (end == EndAction::ResumeAndHandoff)
+                {
+                    // A dead owner cannot receive ordinary pause controls once
+                    // the episode is gone. Let ordinary death handling run.
+                    run->paused = false;
+                    run->pauseReason.clear();
+                    run->pausedDoor = ObjectGuid::Empty;
+                    DcStatusPublisher::SendAddonMessage(ai, "CHAT\tResuming ordinary death recovery.");
+                }
                 run->corpseRun.reset();
                 UnpublishEpisode(e);
                 // Clear the old no-rezzer episode without announcing that the
                 // party is restored. Normal rez now evaluates visible bodies.
                 FinishPartyRestore(*run, nullptr);
-                continue;
-            }
-
-            if (owns && !stop && ownerInside && e.abortReason == Reason::Wipe && e.instanceWiped &&
-                e.map == DcOculus::MAP_ID && DcRezRecovery::RegroupAtEntrance(owner))
-            {
-                run->corpseRun.reset();
-                UnpublishEpisode(e);
                 continue;
             }
 
@@ -1527,7 +1530,7 @@ namespace DcCorpseRun
         if (!bot || !bot->isDead())
             return false;
         Player* owner = DcLeaderSignal::FindRunOwner(bot);
-        if (!owner || !bot->GetMap()->IsNonRaidDungeon() ||
+        if (!owner || !SupportsCorpseRun(bot->FindMap()) ||
             !DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery") ||
             !DcSettings::GetBool(owner->GetGUID(), "PostCombatRez"))
             return false;

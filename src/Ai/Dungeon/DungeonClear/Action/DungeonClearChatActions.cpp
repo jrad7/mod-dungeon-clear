@@ -538,16 +538,13 @@ bool DcSkipAction::Execute(Event event)
     context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
     std::optional<DungeonBossInfo> after = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
 
-    if (after.has_value())
+    if (!after)
     {
-        DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". Heading to " + after->name + ".");
+        DcActionShared::DisableDungeonClear(botAI,
+            "Skipped " + current->name + ". No bosses left \xe2\x80\x94 disabling.");
+        return true;
     }
-    else
-    {
-        DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". No bosses left \xe2\x80\x94 disabling.");
-        DcRun::Of(context).enabled = false;
-        DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
-    }
+    DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". Heading to " + after->name + ".");
 
     // Trigger instant status addon message update
     botAI->DoSpecificAction("dc status", event, true);

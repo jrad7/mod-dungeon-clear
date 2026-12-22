@@ -281,7 +281,7 @@ namespace DcActionShared
         DcRun::Of(ctx).Reset();
         if (bot)
             DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
-        if (present && !corpseRunEnded) // managed recovery cleans its retained instance on the world tick
+        if (bot && !corpseRunEnded) // managed recovery cleans its retained instance on the world tick
         {
             // Post-purge target bars are the other piece of run state kept OUTSIDE
             // the bot — keyed by instance id, which the server reuses — so a bar
@@ -341,7 +341,7 @@ namespace DcActionShared
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                     if (Player* member = ref->GetSource(); member && member != bot &&
-                                                           present && member->IsInWorld() && member->GetMap() == bot->GetMap())
+                                                           member->GetMapId() == bot->GetMapId())
                         unboost(member);
         }
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + reason);

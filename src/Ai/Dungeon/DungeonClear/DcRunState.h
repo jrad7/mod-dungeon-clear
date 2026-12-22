@@ -185,7 +185,7 @@ struct DcRunState
 
     // The world tick also retains this episode until any abort is cleaned up.
     std::shared_ptr<DcCorpseRunEpisode> corpseRun;
-    std::vector<Position> corpseRunTrail; // dead puller's trail while a no-rezzer decision is pending
+    std::vector<Position> corpseRunTrail; // dead puller's trail until restoration or managed return
 
     // === raid boss stand-down (leader-owned, read cross-bot) ======================
     // The hysteresis state + per-tick memo behind DcBossStandDown::IsActive: while

@@ -14,6 +14,7 @@
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "G3D/Vector3.h"
@@ -172,6 +173,28 @@ namespace DcCorpseRunDecision
     }
 
     inline constexpr bool Active(Phase phase) { return phase <= Phase::Escort; }
+
+    enum class EndAction { Wait, Disable, Handoff, ResumeAndHandoff };
+
+    inline constexpr EndAction DecideEnd(Phase phase, bool stop, bool cancelled, bool deadOwnerPaused)
+    {
+        if (stop)
+            return EndAction::Disable;
+        if (cancelled)
+            return deadOwnerPaused ? EndAction::ResumeAndHandoff : EndAction::Handoff;
+        if (Active(phase))
+            return EndAction::Wait;
+        return phase == Phase::Handoff ? EndAction::Handoff : EndAction::Disable;
+    }
+
+    template <class Trail>
+    void PreservePullTrail(bool enabled, Trail& retained, Trail* pullTrail)
+    {
+        if (!enabled)
+            retained.clear();
+        else if (pullTrail && !pullTrail->empty())
+            retained = std::move(*pullTrail);
+    }
 
     struct PortalChoice
     {
@@ -379,12 +402,12 @@ namespace DcCorpseRunDecision
             return {Phase::Abort, Reason::NoPortal};
         if (paused)
             return {phase, Reason::Waiting};
-        // An external resurrection can occur before either managed opcode.
-        if (phase < Phase::Meet && s.aliveInInstance)
-            return {Phase::Meet, Reason::Advanced};
         Limit const limit = Deadline(phase);
         if (elapsed >= limit.ms)
             return {Phase::Abort, limit.reason};
+        // An external resurrection can occur before either managed opcode.
+        if (phase < Phase::Meet && s.aliveInInstance)
+            return {Phase::Meet, Reason::Advanced};
         if (s.engaged)
             return {phase, Reason::Engaged};
         switch (phase)

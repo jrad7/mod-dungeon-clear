@@ -4,6 +4,7 @@
  */
 
 #include <array>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -98,8 +99,9 @@ namespace
         EXPECT_FALSE(BlocksAction("dps assist", false, true));
         EXPECT_TRUE(BlocksAction("attack anything", true, true));
         EXPECT_TRUE(BlocksAction("pull start", false, true));
+        EXPECT_TRUE(BlocksAction("reach pull", true, true));
         EXPECT_TRUE(BlocksAction("dungeon clear advance", false, true));
-        EXPECT_FALSE(BlocksAction("eat", false, false));
+        EXPECT_FALSE(BlocksAction("food", false, false));
         EXPECT_FALSE(BlocksAction("drink", false, false));
     }
 
@@ -110,6 +112,47 @@ namespace
         EXPECT_EQ(DecideAutoRelease(false, true, false, true), AutoRelease::Managed);
         EXPECT_EQ(DecideAutoRelease(true, false, false, false), AutoRelease::Hold);
         EXPECT_EQ(DecideAutoRelease(true, true, true, false), AutoRelease::Managed);
+    }
+
+    TEST(DcCorpseRunRecovery, TankDiesFirstAndHisTrailSurvivesUntilThePriestCanRun)
+    {
+        DcRezDecision::Member tank;
+        tank.isDead = true;
+        tank.isLeader = true;
+        DcRezDecision::Member priest;
+        priest.canRezClass = true;
+        priest.isBot = true;
+        DcRezDecision::Member warrior;
+        DcRezDecision::Inputs input;
+        input.enabled = true;
+        input.nowMs = 12'100;
+        input.noRezzerQuietSinceMs = 100;
+        input.noRezzerQuietGraceMs = 12'000;
+
+        auto const livingPriest = DcRezDecision::Decide(input, {tank, priest, warrior});
+        ASSERT_EQ(livingPriest.rezzerIdx, 1);
+        ASSERT_FALSE(CanStart(true, input, livingPriest));
+        std::vector<int> breadcrumbs{5, 11, 19};
+        std::vector<int> retained;
+        PreservePullTrail(true, retained, &breadcrumbs);
+        breadcrumbs.clear(); // the live pull is reset upon the tank death
+
+        priest.isDead = true;
+        PreservePullTrail<std::vector<int>>(true, retained, nullptr);
+        ASSERT_TRUE(CanStart(true, input, DcRezDecision::Decide(input, {tank, priest, warrior})));
+        EXPECT_EQ(retained, (std::vector<int>{5, 11, 19}));
+        PreservePullTrail(false, retained, &breadcrumbs);
+        EXPECT_TRUE(retained.empty());
+    }
+
+    TEST(DcCorpseRunRecovery, ExplicitStopBeatsToggleAndDeadOwnerCancellationResumesDeathHandling)
+    {
+        EXPECT_EQ(DecideEnd(Phase::GhostWalk, false, false, false), EndAction::Wait);
+        EXPECT_EQ(DecideEnd(Phase::Abort, true, true, true), EndAction::Disable);
+        EXPECT_EQ(DecideEnd(Phase::Abort, false, true, true), EndAction::ResumeAndHandoff);
+        EXPECT_EQ(DecideEnd(Phase::Abort, false, true, false), EndAction::Handoff);
+        EXPECT_EQ(DecideEnd(Phase::Abort, false, false, false), EndAction::Disable);
+        EXPECT_EQ(DecideEnd(Phase::Handoff, false, false, false), EndAction::Handoff);
     }
 
     TEST(DcCorpseRunRecovery, DeadRunOwnerIsNeverTheOutdoorRunner)
@@ -409,6 +452,21 @@ namespace
         EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, {}).phase, Phase::GhostWalk);
         clock.Sample(646'000, false);
         EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, {}).reason, Reason::GhostWalkTimeout);
+    }
+
+    TEST(DcCorpseRunRecovery, PausedMilestoneWaitsForResumeAndCannotExtendTheDeadline)
+    {
+        Signals returned;
+        returned.aliveInInstance = true;
+        for (Phase phase : {Phase::Release, Phase::GhostWalk, Phase::Revive})
+        {
+            Limit const limit = Deadline(phase);
+            EXPECT_EQ(Advance(phase, limit.ms - 1, returned, true).phase, phase);
+            EXPECT_EQ(Advance(phase, limit.ms - 1, returned).phase, Phase::Meet);
+            auto const late = Advance(phase, limit.ms, returned);
+            EXPECT_EQ(late.phase, Phase::Abort);
+            EXPECT_EQ(late.reason, limit.reason);
+        }
     }
 
     TEST(DcCorpseRunRecovery, ExternalResurrectionUsesActualLocationNotOpcodeFlags)
