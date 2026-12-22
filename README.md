@@ -84,6 +84,12 @@ There is also `.dc test`, a GM-only automated test harness — see
 Non-tank party bots follow the tank only while it has dungeon clear enabled, then
 revert to the player automatically.
 
+In Blackrock Depths a bare `dc on` clears the Detention Block and then goes on
+into the Upper City. `dc on brd-db`, `dc on brd-uc` and `dc wing` pick one wing
+for the instance, and every run there ends with it. A dungeon finder group's run
+ends with the wing it started in; a group that queued for the Upper City can
+start there with `dc on brd-uc`.
+
 ## Pull modes
 
 How the tank takes trash packs on the way to each boss. Choose from the addon's

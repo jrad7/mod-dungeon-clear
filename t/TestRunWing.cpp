@@ -419,6 +419,15 @@ TEST(DcRunWingTest, BlackrockDepthsIsAnExplicitTwoWingLayout)
     ASSERT_NE(DungeonWingRegistry::FindWing(layout, "blackrock depths (upper city)"), nullptr);
 }
 
+TEST(DcRunWingTest, OnlyBlackrockDepthsContinuesIntoTheNextWing)
+{
+    EXPECT_TRUE(Brd().continueToNextWing);
+    EXPECT_FALSE(Brs().continueToNextWing);
+    DungeonWingLayout const* mara = DungeonWingRegistry::Get(349);
+    ASSERT_NE(mara, nullptr);
+    EXPECT_FALSE(mara->continueToNextWing);
+}
+
 TEST(DcRunWingTest, BlackrockDepthsLfgDungeonPicksTheWing)
 {
     ASSERT_NE(DungeonWingRegistry::WingForLfgDungeon(BRD, 30), nullptr);    // "Prison"

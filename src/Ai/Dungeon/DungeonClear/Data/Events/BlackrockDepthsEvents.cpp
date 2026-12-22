@@ -1505,5 +1505,5 @@ void RegisterBlackrockDepthsWings(std::unordered_map<uint32, DungeonWingLayout>&
             9938,    // Magmus
             9019,    // Emperor Dagran Thaurissan
         }, "brd-uc", /*lfgDungeonId*/ 276, /*terminalBossEntry*/ 9019, /*encounterMask*/ 0x7FE00u},
-    }, WingSelect::Explicit, /*defaultWing*/ "brd-db"};
+    }, WingSelect::Explicit, /*defaultWing*/ "brd-db", /*continueToNextWing*/ true};
 }

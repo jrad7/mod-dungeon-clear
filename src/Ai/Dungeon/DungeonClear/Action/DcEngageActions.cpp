@@ -47,6 +47,7 @@
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonClearRouteRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
@@ -63,6 +64,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPullPlanner.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRaidMuster.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
@@ -2802,7 +2804,27 @@ bool DungeonClearDisableOnDeathAction::Execute(Event /*event*/)
 
 bool DungeonClearDisableOnClearedAction::Execute(Event /*event*/)
 {
-    DisableDungeonClear(RunOwnerAI(bot, botAI), DcActionShared::kReasonAllCleared);
+    PlayerbotAI* const ownerAI = RunOwnerAI(bot, botAI);
+    Player* const owner = ownerAI->GetBot();
+    AiObjectContext* const ownerCtx = ownerAI->GetAiObjectContext();
+
+    // A bare `dc on` in a split map (Blackrock Depths) goes on into the next wing.
+    if (DungeonWing const* next = DcRunWing::NextWing(
+            owner, &ownerCtx->GetValue<std::unordered_set<uint32>&>(DcKey::Skipped)->Get());
+        next && DcRunWing::Set(owner, *next, DcRunWing::Source::Fallback))
+    {
+        ownerCtx->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().Reset();
+        ownerCtx->GetValue<ChunkedPathfinder::Result&>(DcKey::LongPath)->Reset();
+        ownerCtx->GetValue<std::string&>(DcKey::StallReason)->Get().clear();
+        ownerCtx->GetValue<std::string&>(DcKey::LastSaidReason)->Get().clear();
+        ownerCtx->GetValue<ObjectGuid>(DcKey::EngageTrashTarget)->Set(ObjectGuid::Empty);
+        ownerCtx->GetValue<uint32>(DcKey::CurrentHop)->Set(0u);
+        DcStatusPublisher::SendAddonMessage(ownerAI, "CHAT\tContinuing into " + next->name + ".");
+        ownerAI->DoSpecificAction("dc status", Event(), true);
+        return true;
+    }
+
+    DisableDungeonClear(ownerAI, DcActionShared::kReasonAllCleared);
     return true;
 }
 
