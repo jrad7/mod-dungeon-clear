@@ -543,8 +543,6 @@ void DcStatusPublisher::TickStatusPushes(uint32 diff)
         Player* bot = ObjectAccessor::FindPlayer(guid);
         if (!bot || !bot->IsInWorld())
         {
-            if (DcCorpseRun::Inspect(ObjectAccessor::FindConnectedPlayer(guid)).involved)
-                continue; // the selected runner can be the tank in a worldport
             // Tank vanished without a clean dc off (logout, instance reset).
             // Drop it; the addon will resync on its next explicit request.
             std::lock_guard<std::mutex> lock(g_dcActiveTanksMutex);

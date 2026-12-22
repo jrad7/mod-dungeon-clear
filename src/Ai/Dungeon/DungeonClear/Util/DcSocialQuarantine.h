@@ -9,6 +9,7 @@
 #include <cstdint>
 
 class AiObjectContext;
+class Map;
 class Player;
 
 // Applies DcSocialQuarantineRegistry (and the scripted-pull plan's own pack
@@ -56,6 +57,7 @@ namespace DcSocialQuarantine
     // pending. Called when the run stops (dc off / mode disabled), so a room is
     // never left modified behind a party that has walked away from it.
     void ReleaseAll(Player* bot);
+    void ReleaseInstance(Map* map);
 }
 
 #endif  // _DC_SOCIAL_QUARANTINE_H

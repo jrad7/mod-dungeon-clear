@@ -54,7 +54,7 @@ namespace
         c->SetReactState(want);
         LOG_DEBUG("playerbots.dungeonclear",
                   "[DC:{}] social quarantine: {} {} ({}) at ({:.1f},{:.1f}) — {}",
-                  bot->GetName(), held ? "holding" : "releasing", c->GetName(),
+                  bot ? bot->GetName() : "<instance>", held ? "holding" : "releasing", c->GetName(),
                   c->GetEntry(), c->GetPositionX(), c->GetPositionY(), zoneName);
     }
 
@@ -184,17 +184,19 @@ namespace DcSocialQuarantine
 
     void ReleaseAll(Player* bot)
     {
-        if (!bot)
+        if (bot)
+            ReleaseInstance(bot->FindMap());
+    }
+
+    void ReleaseInstance(Map* map)
+    {
+        if (!map)
             return;
 
-        uint32 const mapId = bot->GetMapId();
+        uint32 const mapId = map->GetId();
         bool const anyRegistryZone = DcSocialQuarantineRegistry::HasRows(mapId);
         bool const anyScriptedRow  = ScriptedPullRegistry::HasRows(mapId);
         if (!anyRegistryZone && !anyScriptedRow)
-            return;
-
-        Map* map = bot->GetMap();
-        if (!map)
             return;
 
         std::vector<HeldVolume> known;
@@ -215,7 +217,7 @@ namespace DcSocialQuarantine
             for (HeldVolume const& v : known)
                 if (InVolume(v, c))
                 {
-                    SetHeld(c, false, v.name, bot);
+                    SetHeld(c, false, v.name, nullptr);
                     break;
                 }
         }

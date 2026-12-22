@@ -90,10 +90,12 @@ namespace DcCombatPurge
 
     void ClearBars(Player* bot)
     {
-        if (!bot)
-            return;
+        if (bot)
+            ClearInstanceBars(bot->GetInstanceId());
+    }
 
-        uint32 const instanceId = bot->GetInstanceId();
+    void ClearInstanceBars(uint32 instanceId)
+    {
         std::lock_guard<std::mutex> lock(g_purgeBarsMutex);
         for (auto it = g_purgeBars.begin(); it != g_purgeBars.end();)
             it = (it->first.first == instanceId) ? g_purgeBars.erase(it) : std::next(it);

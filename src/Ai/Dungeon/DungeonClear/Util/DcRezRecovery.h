@@ -65,7 +65,6 @@ namespace DcRezRecovery
         // corpse; 5-mans keep the single rezzer/target above.
         std::vector<std::pair<ObjectGuid, ObjectGuid>> pairs;
         bool corpseRunMovement = false;
-        bool corpseRunRez = false;
     };
 
     // The corpse `bot` is assigned to raise under `plan`, or Empty when it is

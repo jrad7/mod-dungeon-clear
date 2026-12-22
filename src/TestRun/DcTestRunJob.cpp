@@ -1688,14 +1688,23 @@ void DcTestRunJob::CaptureExtras(Player* tank)
 //
 // Only members on the leader's map are watched. A bot who left the instance (or
 // logged out) is not a casualty, and its absence must not be read as a death.
-void DcTestRunJob::TrackDeaths(Player* tank)
+namespace
+{
+    bool InObservedInstance(Player const* member, uint32 mapId, uint32 instanceId)
+    {
+        return member && member->IsInWorld() && !member->IsBeingTeleported() &&
+               member->GetMapId() == mapId && member->GetInstanceId() == instanceId;
+    }
+}
+
+void DcTestRunJob::TrackDeaths(Player* tank, uint32 mapId, uint32 instanceId)
 {
     if (!tank)
         return;
 
-    auto observe = [this](Player* member)
+    auto observe = [this, mapId, instanceId](Player* member)
     {
-        if (!member || !member->IsInWorld())
+        if (!InObservedInstance(member, mapId, instanceId))
             return;
         bool const alive = member->IsAlive();
         auto const [it, fresh] = _aliveLast.emplace(member->GetGUID(), alive);
@@ -1721,23 +1730,10 @@ void DcTestRunJob::TrackDeaths(Player* tank)
         _lastDeathEngaged = _engaged;
     };
 
-    auto const corpseRun = DcCorpseRun::Inspect(tank);
-    auto onTankMap = [tank, corpseRun](Player* member)
-    {
-        if (!member || !member->IsInWorld())
-            return false;
-        // Keep observing both the outdoors (runner) and this instance (the
-        // remaining party) even when the runner happens to be the tank.
-        if (corpseRun.involved)
-            return DcCorpseRun::Inspect(member).involved;
-        return member->GetMapId() == tank->GetMapId();
-    };
-
-    if (onTankMap(tank))
-        observe(tank);
+    observe(tank);
     if (Group* group = tank->GetGroup())
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource(); member != tank && onTankMap(member))
+            if (Player* member = ref->GetSource(); member != tank)
                 observe(member);
 }
 
@@ -1759,7 +1755,7 @@ DcTestRun::Engagement DcTestRunJob::DeathBlame() const
 // every other line of the report names bosses by — and the creature-side flags
 // are the fallback for a summoned or phase-swapped boss the roster never listed
 // (Anzu, a Tuten'kash-style event spawn).
-void DcTestRunJob::TrackEngagement(Player* tank)
+void DcTestRunJob::TrackEngagement(Player* tank, uint32 mapId, uint32 instanceId)
 {
     if (!tank)
         return;
@@ -1797,8 +1793,7 @@ void DcTestRunJob::TrackEngagement(Player* tank)
 
     auto scan = [&](Player* member)
     {
-        if (!member || !member->IsAlive() || !member->IsInWorld() ||
-            member->GetMapId() != tank->GetMapId())
+        if (!InObservedInstance(member, mapId, instanceId) || !member->IsAlive())
             return;
         sample.anyAlive = true;
         if (!member->IsInCombat())
@@ -1853,7 +1848,7 @@ void DcTestRunJob::ClosePull(bool wipedHere)
 // widened from "name one opponent" to "count them all". Sampled at MONITOR_STEP_MS,
 // so it is a floor on what was fought: a mob that joined and died inside one
 // second never appears.
-void DcTestRunJob::TrackPulls(Player* tank)
+void DcTestRunJob::TrackPulls(Player* tank, uint32 mapId, uint32 instanceId)
 {
     if (!tank)
         return;
@@ -1901,8 +1896,7 @@ void DcTestRunJob::TrackPulls(Player* tank)
     };
     auto scan = [&](Player* member)
     {
-        if (!member || !member->IsAlive() || !member->IsInWorld() ||
-            member->GetMapId() != tank->GetMapId() || !member->IsInCombat())
+        if (!InObservedInstance(member, mapId, instanceId) || !member->IsAlive() || !member->IsInCombat())
             return;
         consider(member->GetVictim());
         for (Unit const* attacker : member->getAttackers())
@@ -2009,6 +2003,8 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         AiObjectContext* ctx = tankAI->GetAiObjectContext();
         DcRunState const& rs = DcRun::Of(ctx);
         auto const corpseRun = DcCorpseRun::Inspect(tank);
+        uint32 const observedMap = corpseRun.involved ? corpseRun.map : tank->GetMapId();
+        uint32 const observedInstance = corpseRun.involved ? corpseRun.instance : tank->GetInstanceId();
 
         // Scenario scope + success. The skip fill is re-asserted every tick (see
         // ApplyScenarioSkips); the predicate is read straight off the instance
@@ -2149,9 +2145,9 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // Sampled every monitor step while somebody is still standing, so the
         // wipe verdict below can name what took the party down. Deaths are read
         // first, against the previous tick's latch — see TrackDeaths.
-        TrackDeaths(tank);
-        TrackEngagement(tank);
-        TrackPulls(tank);
+        TrackDeaths(tank, observedMap, observedInstance);
+        TrackEngagement(tank, observedMap, observedInstance);
+        TrackPulls(tank, observedMap, observedInstance);
 
         if (next.has_value() && next->mapId == tank->GetMapId())
         {
@@ -2239,13 +2235,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // Dead = dead OR ghost (a released bot is still a wiped bot). Members off
         // the leader's map are ignored, matching the trigger's own convention:
         // someone alive back in town is not a party that is still fighting.
-        auto const inWipeScope = [&](Player const* p)
-        {
-            if (corpseRun.involved)
-                return p->IsInWorld() && p->GetMapId() == corpseRun.map &&
-                       p->GetInstanceId() == corpseRun.instance;
-            return p->GetMapId() == tank->GetMapId();
-        };
+        auto const inWipeScope = [&](Player const* p) { return InObservedInstance(p, observedMap, observedInstance); };
         bool anyAlive = tank->IsAlive() && inWipeScope(tank);
         if (anyAlive)
             _lastAliveMember = tank->GetName();

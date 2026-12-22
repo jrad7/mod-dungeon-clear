@@ -21,13 +21,13 @@
 
 namespace DcCorpseRunDecision
 {
-    enum class Phase { Release, GhostWalk, Revive, Meet, Escort, Rez, Resume, Abort };
+    enum class Phase { Release, GhostWalk, Revive, Meet, Escort, Handoff, Abort };
     enum class Reason
     {
         Eligible, Wipe, NoBotSurvivor, NoRunner,
         WrongInstance, RunnerMissing, RunnerDied, NoPortal, RunEnded, Engaged, Waiting,
         Advanced, ReleaseTimeout, GhostWalkTimeout, ReviveTimeout, MeetTimeout,
-        EscortTimeout, RezTimeout
+        EscortTimeout
     };
 
     inline constexpr bool BlocksAction(std::string_view name, bool attackOrMove, bool defending)
@@ -48,6 +48,7 @@ namespace DcCorpseRunDecision
         bool preferredClass;
         bool knowsResurrect;
         bool inInstance;
+        bool runOwner = false;
     };
 
     struct Admission
@@ -56,9 +57,16 @@ namespace DcCorpseRunDecision
         int runner = -1;
     };
 
-    inline constexpr bool CanStart(bool enabled, DcRezDecision::Result const& ordinary)
+    inline constexpr bool CanStart(bool enabled, DcRezDecision::Inputs const& input,
+                                  DcRezDecision::Result const& ordinary)
     {
-        return enabled && ordinary.outcome == DcRezDecision::Outcome::Disable &&
+        // The legacy verdict can disable at its global hold cap even before
+        // the quiet grace. That does not by itself admit a corpse run.
+        bool const quiet = !input.partyEngaged && !input.anySurvivorCombatFlagged &&
+            (input.noRezzerQuietGraceMs == 0 ||
+             (input.noRezzerQuietSinceMs != 0 &&
+              input.nowMs - input.noRezzerQuietSinceMs >= input.noRezzerQuietGraceMs));
+        return enabled && quiet && ordinary.outcome == DcRezDecision::Outcome::Disable &&
                ordinary.reason == DcRezDecision::Reason::NoRezzer;
     }
 
@@ -74,7 +82,7 @@ namespace DcCorpseRunDecision
                 survivor = true;
                 botSurvivor |= m.bot;
             }
-            if (!m.dead || !m.bot || !m.knowsResurrect)
+            if (m.runOwner || !m.dead || !m.bot || !m.knowsResurrect)
                 continue;
             if (!m.inInstance)
             {
@@ -107,10 +115,9 @@ namespace DcCorpseRunDecision
         bool engaged = false;
         bool released = false;
         bool portalEntered = false;
-        bool revivedInInstance = false;
+        bool aliveInInstance = false;
         bool met = false;
         bool escorted = false;
-        bool restored = false;
     };
 
     struct Step
@@ -121,6 +128,25 @@ namespace DcCorpseRunDecision
 
     struct Limit { std::uint32_t ms; Reason reason; };
 
+    struct LegClock
+    {
+        std::uint32_t last;
+        std::uint32_t elapsed = 0;
+
+        void Sample(std::uint32_t now, bool wasPaused)
+        {
+            if (!wasPaused)
+                elapsed += now - last;
+            last = now;
+        }
+    };
+
+    template<class Body, class Safe>
+    constexpr bool BetterEscortBody(Body const& body, int rank, int bestRank, bool owner, Safe isSafe)
+    {
+        return rank > bestRank && (owner || isSafe(body));
+    }
+
     inline constexpr Limit Deadline(Phase phase)
     {
         switch (phase)
@@ -130,12 +156,11 @@ namespace DcCorpseRunDecision
             case Phase::Revive:    return {30000, Reason::ReviveTimeout};
             case Phase::Meet:      return {240000, Reason::MeetTimeout};
             case Phase::Escort:    return {300000, Reason::EscortTimeout};
-            case Phase::Rez:       return {150000, Reason::RezTimeout};
             default:               return {0, Reason::Waiting};
         }
     }
 
-    inline constexpr bool Active(Phase phase) { return phase >= Phase::Release && phase <= Phase::Rez; }
+    inline constexpr bool Active(Phase phase) { return phase <= Phase::Escort; }
 
     inline constexpr bool GhostPortalSphereContains(float dx, float dy, float dz, float radius)
     {
@@ -304,9 +329,8 @@ namespace DcCorpseRunDecision
         return false;
     }
 
-    // Wall-clock deadlines are intentional: the party can defend itself, but an
-    // endless stream of respawns (or a stuck engagement) cannot hold a run forever.
-    inline constexpr Step Advance(Phase phase, std::uint32_t elapsed, Signals const& s)
+    // Only an explicit pause stops the clock; a fight still spends the current leg's budget.
+    inline constexpr Step Advance(Phase phase, std::uint32_t elapsed, Signals const& s, bool paused = false)
     {
         if (!Active(phase))
             return {phase, Reason::Waiting};
@@ -320,6 +344,11 @@ namespace DcCorpseRunDecision
             return {Phase::Abort, Reason::WrongInstance};
         if (s.invalidPortal)
             return {Phase::Abort, Reason::NoPortal};
+        if (paused)
+            return {phase, Reason::Waiting};
+        // An external resurrection can occur before either managed opcode.
+        if (phase < Phase::Meet && s.aliveInInstance)
+            return {Phase::Meet, Reason::Advanced};
         Limit const limit = Deadline(phase);
         if (elapsed >= limit.ms)
             return {Phase::Abort, limit.reason};
@@ -329,19 +358,13 @@ namespace DcCorpseRunDecision
         {
             case Phase::Release:   if (s.released) return {Phase::GhostWalk, Reason::Advanced}; break;
             case Phase::GhostWalk: if (s.portalEntered) return {Phase::Revive, Reason::Advanced}; break;
-            case Phase::Revive:    if (s.revivedInInstance) return {Phase::Meet, Reason::Advanced}; break;
-            case Phase::Meet:      if (s.met) return {Phase::Escort, Reason::Advanced}; break;
-            case Phase::Escort:    if (s.escorted) return {Phase::Rez, Reason::Advanced}; break;
-            case Phase::Rez:       if (s.restored) return {Phase::Resume, Reason::Advanced}; break;
+            case Phase::Meet:      if (s.aliveInInstance && s.met) return {Phase::Escort, Reason::Advanced}; break;
+            case Phase::Escort:    if (s.aliveInInstance && s.escorted) return {Phase::Handoff, Reason::Advanced}; break;
             default: break;
         }
         return {phase, Reason::Waiting};
     }
 
-    inline constexpr Step Tick(Phase phase, std::uint32_t started, std::uint32_t now, Signals const& s)
-    {
-        return Advance(phase, now - started, s);
-    }
 }
 
 #endif // _PLAYERBOT_DCCORPSERUNDECISION_H

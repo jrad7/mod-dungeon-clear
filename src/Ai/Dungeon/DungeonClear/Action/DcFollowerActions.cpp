@@ -2277,8 +2277,7 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
             rezAction = known->SpellName[0];
 
     Player* target = ObjectAccessor::FindPlayer(targetGuid);
-    if (!target || !target->isDead() || target->GetMapId() != bot->GetMapId() ||
-        (plan.corpseRunRez && target->GetMap() != bot->GetMap()))
+    if (!target || !target->isDead() || target->GetMapId() != bot->GetMapId())
         return false;  // vanished between trigger and action — re-elect next tick
 
     // FINISH THE REZ WE ALREADY LANDED.
@@ -2299,8 +2298,6 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
     // ours, and we are already standing here every tick waiting on it.
     if (target->isResurrectRequestedBy(bot->GetGUID()))
     {
-        if (plan.corpseRunRez && !GET_PLAYERBOT_AI(target))
-            return false; // the human accepts their own resurrection offer
         LOG_INFO("playerbots.dungeonclear",
                  "[DC:{}] rez party: {} has our resurrect offer standing — accepting it "
                  "for them (a bot has no client to answer the prompt)",

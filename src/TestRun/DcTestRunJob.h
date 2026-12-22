@@ -301,9 +301,9 @@ private:
     // the record. Called every monitor tick and once more at Finish, so a
     // leader that vanishes at the end still leaves the last values it wrote.
     void CaptureExtras(Player* tank);
-    void TrackDeaths(Player* tank);
-    void TrackEngagement(Player* tank);
-    void TrackPulls(Player* tank);
+    void TrackDeaths(Player* tank, uint32 mapId, uint32 instanceId);
+    void TrackEngagement(Player* tank, uint32 mapId, uint32 instanceId);
+    void TrackPulls(Player* tank, uint32 mapId, uint32 instanceId);
     void ClosePull(bool wipedHere = false);
     DcTestRun::Engagement DeathBlame() const;
     static bool AnyMemberDead(Player* tank);

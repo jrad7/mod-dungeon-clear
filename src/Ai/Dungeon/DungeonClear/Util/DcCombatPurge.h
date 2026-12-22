@@ -81,6 +81,7 @@ namespace DcCombatPurge
     // Drop every bar for an instance. Called when a run ends so a fresh run on
     // the same instance id never inherits a stale bar.
     void ClearBars(Player* bot);
+    void ClearInstanceBars(uint32 instanceId);
 }
 
 #endif  // _PLAYERBOT_DCCOMBATPURGE_H

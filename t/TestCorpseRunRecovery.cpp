@@ -40,15 +40,26 @@ namespace
         auto const noRezzer = DcRezDecision::Decide(input, {livingWarrior, priest});
         ASSERT_EQ(noRezzer.outcome, DcRezDecision::Outcome::Disable);
         ASSERT_EQ(noRezzer.reason, DcRezDecision::Reason::NoRezzer);
-        EXPECT_FALSE(CanStart(false, noRezzer));
-        ASSERT_TRUE(CanStart(true, noRezzer));
+        EXPECT_FALSE(CanStart(false, input, noRezzer));
+        ASSERT_TRUE(CanStart(true, input, noRezzer));
         EXPECT_EQ(Admit(std::array{survivor, healer}).runner, 1);
 
         --input.nowMs;
-        EXPECT_FALSE(CanStart(true, DcRezDecision::Decide(input, {livingWarrior, priest})));
-        EXPECT_FALSE(CanStart(true, DcRezDecision::Decide(input, {priest})));
+        EXPECT_FALSE(CanStart(true, input, DcRezDecision::Decide(input, {livingWarrior, priest})));
+        EXPECT_FALSE(CanStart(true, input, DcRezDecision::Decide(input, {priest})));
+
+        input.noRezzerSinceMs = 100;
+        input.noRezzerHoldMaxMs = 60'000;
+        input.nowMs = 65'000;
+        input.noRezzerQuietSinceMs = 64'000; // only one second since a long fight
+        auto const capped = DcRezDecision::Decide(input, {livingWarrior, priest});
+        ASSERT_EQ(capped.outcome, DcRezDecision::Outcome::Disable);
+        EXPECT_FALSE(CanStart(true, input, capped));
+
+        input.nowMs = 76'000;
+        EXPECT_TRUE(CanStart(true, input, DcRezDecision::Decide(input, {livingWarrior, priest})));
         livingWarrior.canRezClass = true;
-        EXPECT_FALSE(CanStart(true, DcRezDecision::Decide(input, {livingWarrior, priest})));
+        EXPECT_FALSE(CanStart(true, input, DcRezDecision::Decide(input, {livingWarrior, priest})));
     }
 
     TEST(DcCorpseRunRecovery, DoesNotStartWhenWipedOrSurvivorIsOutside)
@@ -78,6 +89,26 @@ namespace
         EXPECT_EQ(Admit(std::array{humanSurvivor, healer, survivor}).runner, 1);
     }
 
+    TEST(DcCorpseRunRecovery, DeadRunOwnerIsNeverTheOutdoorRunner)
+    {
+        Member owner = healer;
+        owner.runOwner = true;
+        EXPECT_EQ(Admit(std::array{owner, survivor}).reason, Reason::NoRunner);
+        EXPECT_EQ(Admit(std::array{owner, survivor, preferred}).runner, 2);
+    }
+
+    TEST(DcCorpseRunRecovery, EscortChoosesSafeBodyBeforeUnsafeHealer)
+    {
+        struct Body { int rank; bool owner; bool safe; };
+        Body const unsafeHealer{2, false, false};
+        Body const safeDps{0, false, true};
+        Body const unsafeOwner{1, true, false};
+        auto safe = [](Body const& body) { return body.safe; };
+        EXPECT_TRUE(BetterEscortBody(safeDps, safeDps.rank, -1, safeDps.owner, safe));
+        EXPECT_FALSE(BetterEscortBody(unsafeHealer, unsafeHealer.rank, safeDps.rank, unsafeHealer.owner, safe));
+        EXPECT_TRUE(BetterEscortBody(unsafeOwner, unsafeOwner.rank, safeDps.rank, unsafeOwner.owner, safe));
+    }
+
     struct Leg
     {
         Phase phase;
@@ -88,10 +119,9 @@ namespace
     constexpr Leg legs[] = {
         {Phase::Release, Phase::GhostWalk, &Signals::released, Reason::ReleaseTimeout},
         {Phase::GhostWalk, Phase::Revive, &Signals::portalEntered, Reason::GhostWalkTimeout},
-        {Phase::Revive, Phase::Meet, &Signals::revivedInInstance, Reason::ReviveTimeout},
+        {Phase::Revive, Phase::Meet, &Signals::aliveInInstance, Reason::ReviveTimeout},
         {Phase::Meet, Phase::Escort, &Signals::met, Reason::MeetTimeout},
-        {Phase::Escort, Phase::Rez, &Signals::escorted, Reason::EscortTimeout},
-        {Phase::Rez, Phase::Resume, &Signals::restored, Reason::RezTimeout},
+        {Phase::Escort, Phase::Handoff, &Signals::escorted, Reason::EscortTimeout},
     };
 
     TEST(DcCorpseRunRecovery, GhostPortalRejectsTheSurfaceAboveDeadmines)
@@ -261,13 +291,14 @@ namespace
             ASSERT_EQ(phase, leg.phase);
             EXPECT_EQ(Advance(phase, Deadline(phase).ms - 1, {}).phase, phase);
             Signals current;
+            current.aliveInInstance = phase >= Phase::Meet;
             current.*(leg.milestone) = true;
             auto const step = Advance(phase, Deadline(phase).ms - 1, current);
             EXPECT_EQ(step.phase, leg.next);
             EXPECT_EQ(step.reason, Reason::Advanced);
             phase = step.phase;
         }
-        EXPECT_EQ(Advance(phase, 0, {}).phase, Phase::Resume);
+        EXPECT_EQ(Advance(phase, 0, {}).phase, Phase::Handoff);
     }
 
     TEST(DcCorpseRunRecovery, EveryDeadlineAbortsAtTheBoundary)
@@ -287,8 +318,11 @@ namespace
     {
         for (Leg const& leg : legs)
         {
+            if (leg.phase == Phase::Revive)
+                continue; // physical return is acknowledged even mid-fight
             Signals fight;
             fight.engaged = true;
+            fight.aliveInInstance = leg.phase >= Phase::Meet;
             fight.*(leg.milestone) = true;
             auto const budget = Deadline(leg.phase).ms;
             EXPECT_EQ(Advance(leg.phase, budget - 1, fight).phase, leg.phase);
@@ -313,9 +347,43 @@ namespace
         fight.engaged = true;
         constexpr std::uint32_t started = UINT32_MAX - 100;
         auto const deadline = Deadline(Phase::GhostWalk).ms;
-        EXPECT_EQ(Tick(Phase::GhostWalk, started, started + deadline - 1, fight).reason, Reason::Engaged);
-        EXPECT_EQ(Tick(Phase::GhostWalk, started, started + deadline, fight).reason, Reason::GhostWalkTimeout);
-        EXPECT_EQ(Tick(Phase::GhostWalk, started, started + deadline + 4096, fight).phase, Phase::Abort);
+        LegClock clock{started};
+        clock.Sample(started + deadline - 1, false);
+        EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, fight).reason, Reason::Engaged);
+        clock.Sample(started + deadline, false);
+        EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, fight).reason, Reason::GhostWalkTimeout);
+    }
+
+    TEST(DcCorpseRunRecovery, PausedGhostLegDoesNotSpendItsBudget)
+    {
+        LegClock clock{5'000};
+        clock.Sample(244'000, false);
+        clock.Sample(645'000, true);
+        EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, {}, true).phase, Phase::GhostWalk);
+        clock.Sample(645'999, false);
+        EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, {}).phase, Phase::GhostWalk);
+        clock.Sample(646'000, false);
+        EXPECT_EQ(Advance(Phase::GhostWalk, clock.elapsed, {}).reason, Reason::GhostWalkTimeout);
+    }
+
+    TEST(DcCorpseRunRecovery, ExternalResurrectionUsesActualLocationNotOpcodeFlags)
+    {
+        Signals returned;
+        returned.aliveInInstance = true;
+        EXPECT_EQ(Advance(Phase::Release, 10'000, returned).phase, Phase::Meet);
+        EXPECT_EQ(Advance(Phase::GhostWalk, 15'000, returned).phase, Phase::Meet);
+        returned.aliveInInstance = false;
+        returned.wrongInstance = true;
+        EXPECT_EQ(Advance(Phase::GhostWalk, 15'000, returned).reason, Reason::WrongInstance);
+    }
+
+    TEST(DcCorpseRunRecovery, ADepartedBodyDoesNotCompleteHandoffDuringRunnerTransfer)
+    {
+        Signals escort;
+        escort.escorted = true;
+        EXPECT_EQ(Advance(Phase::Escort, 10, escort).phase, Phase::Escort);
+        escort.aliveInInstance = true;
+        EXPECT_EQ(Advance(Phase::Escort, 10, escort).phase, Phase::Handoff);
     }
 
     TEST(DcCorpseRunRecovery, InvalidEpisodeCannotKeepMoving)
