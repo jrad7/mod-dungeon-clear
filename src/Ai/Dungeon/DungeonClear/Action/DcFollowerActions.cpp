@@ -11,13 +11,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "CellImpl.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFormation.h"
 #include "GameObject.h"
 #include "Group.h"
@@ -25,6 +29,7 @@
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -43,6 +48,8 @@
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcHealRoute.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
@@ -1544,6 +1551,64 @@ bool DungeonClearAssistCampActionBase::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+    // One snapshot per move, shared by the ring and the close-on-target
+    // fallback. A detour outside the search area expands it, not every probe.
+    struct HealRouteCheck
+    {
+        Player* healer;
+        float ringExtent;
+        float scanned = 0.0f;
+        std::vector<Creature*> idle;
+
+        bool operator()(std::span<G3D::Vector3 const> path, G3D::Vector3 const* origin = nullptr)
+        {
+            if (!healer->GetMap()->IsNonRaidDungeon())
+                return true;
+            if (path.size() < 2)
+                return false;
+
+            float extent = ringExtent;
+            for (auto const& p : path.subspan(origin ? 1 : 0))
+                extent = std::max(extent, healer->GetExactDist2d(p.x, p.y));
+            if (extent > scanned)
+            {
+                scanned = extent;
+                auto bystander = [&](Creature* c)
+                {
+                    return c->IsAlive() && !c->IsInCombat() && !c->IsEngaged() && !c->IsInEvadeMode() &&
+                           !c->IsCritter() && !c->IsTotem() && !c->IsCivilian() && !c->IsTrigger() &&
+                           !c->IsCombatDisallowed() && !c->IsImmuneToPC() && c->HasReactState(REACT_AGGRESSIVE) &&
+                           !c->IsNeutralToAll() && !DcEngageGeometry::IsDisplayedDead(c) && c->IsHostileTo(healer);
+                };
+                idle.clear();
+                Acore::CreatureListSearcher<decltype(bystander)> searcher(healer, idle, bystander);
+                Cell::VisitObjects(healer, searcher, extent + healer->GetMap()->GetVisibilityRange());
+            }
+
+            for (Creature* c : idle)
+            {
+                // Use the creature's actual notice range, not the tank's padded
+                // pull-avoidance margin. An unnecessary refusal can cost a heal.
+                float const radius = c->GetAggroRange(healer) + c->m_CombatDistance;
+                float const zLimit = c->CanFly() ? radius : CREATURE_Z_ATTACK_RANGE + c->m_CombatDistance +
+                    c->GetObjectSize() + healer->GetObjectSize();
+                auto visible = [&](G3D::Vector3 const& p)
+                {
+                    // IsWithinLOS adds the observer's height at both ends.
+                    return c->IsWithinLOS(p.x, p.y, p.z + healer->GetCollisionHeight() - c->GetCollisionHeight());
+                };
+                if (DcHealRoute::EntersAggro(path, {c->GetPositionX(), c->GetPositionY(), c->GetPositionZ()},
+                                             radius, zLimit, c->GetSightRange(healer) + healer->GetObjectSize(),
+                                             visible, origin))
+                    return false;
+            }
+            return true;
+        }
+    };
+}
+
 bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
 {
     // The leader tank, non-null only on an active run (gated again by the trigger).
@@ -1570,43 +1635,73 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
     else
         anchorUnit = DcTargeting::LeaderFightAnchor(bot, context, tank, anchorPos);
 
-    // Role-range standoff ring. Ranged DPS: 0.8x spell range (inside range so target
-    // wobble doesn't drop it back out). Healer: max(5, 0.6x heal range) — the same
-    // band HealReposition parks a healer in, so the two never disagree. Melee has no
-    // ring: it closes on the anchor (rounding the corner is what regains LOS), so it
-    // falls through to the fractional approach below.
+    // Pre-positioning can wait for a safe route. Beyond the hard tether the
+    // healer must reconnect even if that means running through another pack.
+    bool const preposition = isHealer && !isMelee && map->IsNonRaidDungeon() &&
+        !bot->GetTransport() && !bot->GetVehicle() &&
+        bot->GetExactDist2d(tank) <= DcSettings::GetFloat(bot, "CombatRegroupDistance");
+    HealRouteCheck route{bot, 0.0f, 0.0f, {}};
+
+    float const maxRadius = isMelee ? 0.0f : botAI->GetRange(isHealer ? "heal" : "spell");
+    if (preposition)
+        route.ringExtent = bot->GetExactDist2d(tank) + maxRadius;
+
+    auto safeMove = [&](bool standoff)
+    {
+        auto const& move = *bot->movespline;
+        auto const& spline = move._Spline();
+        int const first = move._currentSplineIdx();
+        int const duration = spline.length(first, first + 1);
+        float const progress = duration > 0 ? float(move.timePassed() - spline.length(first)) / duration : 0.0f;
+        auto usable = [&](G3D::Vector3 const& end)
+        {
+            // The shortened approach may still need to round a corner.
+            return standoff ? UsableStandoff(map, anchorPos, maxRadius, end.x, end.y, end.z)
+                             : !DcHazard::PointIsHot(bot, end.x, end.y, end.z);
+        };
+        return DcHealRoute::CheckRemaining(spline.getPoints(), first, spline.last(), progress,
+                                            spline.mode() == Movement::SplineBase::ModeCatmullrom, usable, route);
+    };
+    auto cancelMove = [&]()
+    {
+        bot->StopMoving();
+        bot->GetMotionMaster()->Clear(false);
+        DcMovement::ReleaseMoveLock(bot);
+        _lastDestValid = false;
+        _regroupSpline.reset();
+    };
+
+    // Keep a safe alternative instead of trying the rejected point again.
+    // A patrol, new hazard or loss of sight can invalidate it between ticks.
+    if (preposition && _regroupSpline == bot->movespline->GetId() && !bot->movespline->Finalized() &&
+        bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE)
+    {
+        if (!safeMove(_regroupStandoff))
+            cancelMove();
+        else if (_regroupAnchor.GetExactDist(&anchorPos) < 3.0f)
+            return true;
+    }
+    else
+        _regroupSpline.reset();
+
+    // Healers park in the same band as heal reposition. Ranged DPS stay
+    // just inside spell range. Melee go straight to the fallback.
     float x = 0.0f, y = 0.0f, z = 0.0f;
-    bool sampled = false;
+    std::vector<Position> ring;
     if (!isMelee)
     {
-        float ringRadius = 0.0f;
-        float maxRadius = 0.0f;
-        if (isHealer)
-        {
-            float const healRange = botAI->GetRange("heal");
-            maxRadius = healRange;
-            ringRadius = std::max(5.0f, healRange * 0.6f);
-        }
-        else
-        {
-            float const spellRange = botAI->GetRange("spell");
-            maxRadius = spellRange;
-            ringRadius = spellRange * 0.8f;
-        }
-        sampled = FindStandoffPoint(map, anchorPos, ringRadius, maxRadius, x, y, z);
+        float const radius = isHealer ? std::max(5.0f, maxRadius * 0.6f) : maxRadius * 0.8f;
+        ring = DungeonClearMath::StandoffCandidates(anchorPos, bot->GetPosition(), radius, 7);
     }
+    auto probe = [&](Position const& candidate)
+    {
+        if (preposition)
+            return CheckStandoffPoint(map, anchorPos, candidate, maxRadius, x, y, z, nullptr, 0.0f, std::ref(route));
+        return CheckStandoffPoint(map, anchorPos, candidate, maxRadius, x, y, z);
+    };
 
-    // Fallback: no ring point validated (tight geometry, snap misses), or a melee.
-    // Close on the anchor, stopping attackRange short so a ranged class doesn't
-    // pile into the melee/AoE and a melee lands in swing range. The predicate
-    // clears the instant a mob comes into sight, so this only ever walks far
-    // enough to round the corner.
-    //
-    // Along the ROUTE to the anchor, never the straight line: see the heal
-    // reposition's fallback and DcEngageGeometry::PathedCloseOn — the straight
-    // line is how DPS walked into the Maiden hairpin's wall. No route onto the
-    // anchor's floor -> hold.
-    if (!sampled)
+    // Close along the route to the anchor, never straight through a wall.
+    auto fallback = [&]()
     {
         float const attackRange = isMelee
             ? (bot->GetCombatReach() + (anchorUnit ? anchorUnit->GetCombatReach() : 0.0f) + 1.0f)
@@ -1621,54 +1716,63 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
         x = close.GetPositionX();
         y = close.GetPositionY();
         z = close.GetPositionZ();
-    }
-
-    // Re-issue guard: the trigger latches and re-fires every tick, but re-plotting a
-    // near-identical spline each time stutters and clips casts (cf. spline-reissue
-    // freeze). While already travelling toward within 3yd of the same point, own the
-    // tick without touching the move. Owning it is correct HERE (unlike the no-op tail
-    // below): a reconnect spline really is in flight, and the trigger only armed
-    // because the bot has nothing in sight to shoot anyway — so nothing below is being
-    // starved, and yielding would just let a lower mover fight this spline.
-    if (bot->isMoving() && _lastDestValid &&
-        _lastDest.GetExactDist2d(x, y) < 3.0f)
+        if (preposition)
+        {
+            // The shortened destination can take a different route than the tank.
+            PathGenerator gen(bot);
+            if (!gen.CalculatePath(x, y, z, false) || gen.GetPathType() != PATHFIND_NORMAL || !route(gen.GetPath()))
+                return false;
+        }
         return true;
+    };
 
-    // Band the priority like EngageDirect / the camp assist: COMBAT only for the
-    // final close approach, NORMAL beyond. An unconditional COMBAT regroup runs a
-    // stranded follower straight through any packs between it and the anchor without
-    // stopping to fight — the plow-through runaway. NORMAL on the long leg lets it
-    // break off and clear what it aggros, then resume once that mob dies.
-    float const toDest = bot->GetExactDist2d(x, y);
-    MovementPriority const prio =
-        (toDest <= DC_COMBAT_APPROACH_RANGE)
-            ? MovementPriority::MOVEMENT_COMBAT
-            : MovementPriority::MOVEMENT_NORMAL;
+    using DcHealRoute::MoveResult;
+    auto move = [&](bool sampled)
+    {
+        // Don't reissue a near-identical move or clip a cast. Guarded healer
+        // moves use the precise spline ownership check above instead.
+        if (!preposition && bot->isMoving() && _lastDestValid && _lastDest.GetExactDist2d(x, y) < 3.0f)
+            return MoveResult::Moving;
 
-    DC_PULL_TRACE("[DC:{}] regroup: moving to standoff ({:.1f}yd, healer={}, "
-                  "sampled={}, anchor={}, prio={})",
-                  bot->GetName(), toDest, isHealer ? 1 : 0, sampled ? 1 : 0,
-                  anchorUnit ? anchorUnit->GetGUID().ToString() : "tank",
-                  prio == MovementPriority::MOVEMENT_COMBAT ? "combat" : "normal");
+        // NORMAL on long legs lets the bot break off to fight. A refused
+        // move yields the tick to the rotation rather than muting it.
+        float const toDest = bot->GetExactDist2d(x, y);
+        MovementPriority const prio =
+            (toDest <= DC_COMBAT_APPROACH_RANGE)
+                ? MovementPriority::MOVEMENT_COMBAT
+                : MovementPriority::MOVEMENT_NORMAL;
 
-    // OWN THE TICK ONLY IF WE ACTUALLY MOVED. This action sits at rel 29, above stock
-    // `reach spell` (20) and the entire class rotation (5-20), and Engine::DoNextAction
-    // stops the tick at the first action that returns true — so an unconditional true
-    // here is a full mute of the follower's damage for as long as the rung stays
-    // latched. That is exactly what it was: when DcMoveTo declines (destination
-    // unreachable, already there, movement throttled) the bot stood still AND cast
-    // nothing, every tick, and since it never dealt damage it never gained the threat
-    // that would have refilled `attackers` and released the latch. Yielding on a no-op
-    // costs the reconnect nothing — the trigger stays latched and re-plots next tick —
-    // and hands the tick back to the rotation, which is the whole point of the rung
-    // sitting below stock combat movement.
-    if (!DcMoveTo(map->GetId(), x, y, z, /*idle*/ false, /*react*/ false,
-                  /*normal_only*/ false, /*exact_waypoint*/ false, prio))
-        return false;
+        DC_PULL_TRACE("[DC:{}] regroup: moving to standoff ({:.1f}yd, healer={}, "
+                      "sampled={}, anchor={}, prio={})",
+                      bot->GetName(), toDest, isHealer ? 1 : 0, sampled ? 1 : 0,
+                      anchorUnit ? anchorUnit->GetGUID().ToString() : "tank",
+                      prio == MovementPriority::MOVEMENT_COMBAT ? "combat" : "normal");
 
-    _lastDest = Position(x, y, z, 0.0f);
-    _lastDestValid = true;
-    return true;
+        uint32 const previousMove = preposition ? bot->movespline->GetId() : 0;
+        if (!DcMoveTo(map->GetId(), x, y, z, /*idle*/ false, /*react*/ false,
+                      /*normal_only*/ false, /*exact_waypoint*/ false, prio))
+            return MoveResult::Yield;
+
+        // Stock movement can reroute the request. Inspect only this action's new
+        // spline, never interrupt a prior move or externally controlled motion.
+        if (preposition && bot->movespline->GetId() != previousMove && !bot->movespline->Finalized() &&
+            bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE)
+        {
+            if (!safeMove(sampled))
+            {
+                cancelMove();
+                return MoveResult::Unsafe;
+            }
+            _regroupStandoff = sampled;
+            _regroupAnchor = anchorPos;
+            _regroupSpline = bot->movespline->GetId();
+        }
+
+        _lastDest = Position(x, y, z, 0.0f);
+        _lastDestValid = true;
+        return MoveResult::Moving;
+    };
+    return DcHealRoute::TryRegroup(ring, probe, move, fallback);
 }
 
 bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
@@ -1704,7 +1808,7 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
     float const standoff = std::max(5.0f, healRange * 0.6f);
 
     // First ring point around the target that snaps, sits within heal range, has
-    // LOS, and is reachable (shared with the combat regroup — see FindStandoffPoint).
+    // LOS, and is reachable (shared with combat regroup — see CheckStandoffPoint).
     // Camp leash, on HealLeashRegistry maps only, and only while the healer is
     // fighting at a standing pull camp (the trigger has already deferred to the
     // passive holding phases). Everywhere else leashRadius stays 0 and nothing
@@ -1717,9 +1821,14 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
             : 0.0f;
     Position const* const leash = leashRadius > 0.0f ? &camp : nullptr;
 
+    HealRouteCheck route{bot, bot->GetExactDist2d(target) + healRange, 0.0f, {}};
     float dx = 0.0f, dy = 0.0f, dz = 0.0f;
-    bool const haveDest =
-        FindStandoffPoint(map, targetPos, standoff, healRange, dx, dy, dz, leash, leashRadius);
+    auto const ring = DungeonClearMath::StandoffCandidates(targetPos, bot->GetPosition(), standoff, 7);
+    bool const haveDest = std::any_of(ring.begin(), ring.end(), [&](Position const& candidate)
+    {
+        return CheckStandoffPoint(map, targetPos, candidate, healRange, dx, dy, dz,
+                                  leash, leashRadius, std::ref(route));
+    });
 
     // Fallback: no sampled point validated (tight geometry, snap misses). Close on
     // the target — rounding corners is what regains LOS — stopping 5yd short, at
@@ -1757,6 +1866,48 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
                           bot->GetName(), leashRadius, target->GetGUID().ToString(),
                           bot->GetExactDist2d(target));
             return false;
+        }
+
+        // Probe the actual shortened destination: the last five yards to the
+        // patient aren't part of this move, and the route to it can differ.
+        if (map->IsNonRaidDungeon())
+        {
+            PathGenerator gen(bot);
+            if (!gen.CalculatePath(dx, dy, dz, /*forceDest*/ false) || gen.GetPathType() != PATHFIND_NORMAL)
+            {
+                DC_PULL_TRACE("[DC:{}] heal reposition: incomplete route to shortened approach -> holding",
+                              bot->GetName());
+                return false;
+            }
+            if (!route(gen.GetPath()))
+            {
+                G3D::Vector3 const patient(targetPos.GetPositionX(), targetPos.GetPositionY(), targetPos.GetPositionZ());
+                DcHazard::LiveSet const live = DcHazard::Sample(bot);
+                auto const stop = DcHealRoute::EarlierStop(gen.GetPath(), patient, healRange, [&](auto const& p)
+                {
+                    return (!leash || HealLeashRegistry::WithinLeash(camp.GetPositionX(), camp.GetPositionY(),
+                                                                     leashRadius, p.x, p.y)) &&
+                           !DcHazard::PointIsHot(live, p.x, p.y, p.z) &&
+                           map->isInLineOfSight(p.x, p.y, p.z + bot->GetCollisionHeight(),
+                                                patient.x, patient.y, patient.z + target->GetCollisionHeight(),
+                                                bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                                VMAP::ModelIgnoreFlags::Nothing);
+                }, [&](auto const& p)
+                {
+                    PathGenerator shorter(bot);
+                    return shorter.CalculatePath(p.x, p.y, p.z, /*forceDest*/ false) &&
+                           shorter.GetPathType() == PATHFIND_NORMAL && route(shorter.GetPath());
+                });
+                if (!stop)
+                {
+                    DC_PULL_TRACE("[DC:{}] heal reposition: exposed approach and no safe casting stop -> holding",
+                                  bot->GetName());
+                    return false;
+                }
+                dx = stop->x;
+                dy = stop->y;
+                dz = stop->z;
+            }
         }
     }
 

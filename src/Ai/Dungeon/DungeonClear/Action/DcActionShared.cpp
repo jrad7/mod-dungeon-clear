@@ -850,66 +850,46 @@ bool DcMovementAction::DcMoveTo(uint32 mapId, float x, float y, float z, bool id
     return moved;
 }
 
-bool DcMovementAction::FindStandoffPoint(Map* map, Position const& center, float ringRadius,
-                                         float maxRadius, float& x, float& y, float& z,
-                                         Position const* leashCenter, float leashRadius)
+bool DcMovementAction::UsableStandoff(Map* map, Position const& center, float maxRadius,
+                                        float x, float y, float z)
+{
+    if (center.GetExactDist2d(x, y) > maxRadius || DcHazard::PointIsHot(bot, x, y, z))
+        return false;
+
+    constexpr float kEyeBump = 2.0f;
+    return map->isInLineOfSight(x, y, z + kEyeBump, center.GetPositionX(), center.GetPositionY(),
+                                center.GetPositionZ() + kEyeBump, bot->GetPhaseMask(),
+                                LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::Nothing);
+}
+
+bool DcMovementAction::CheckStandoffPoint(Map* map, Position const& center, Position const& candidate,
+                                          float maxRadius, float& x, float& y, float& z,
+                                          Position const* leashCenter, float leashRadius,
+                                          std::function<bool(Movement::PointsArray const&)> const& admit)
 {
     if (!map)
         return false;
 
-    float const cx = center.GetPositionX();
-    float const cy = center.GetPositionY();
-    float const cz = center.GetPositionZ();
+    NavmeshSnap::Result const snap =
+        NavmeshSnap::Snap(map, candidate.GetPositionX(), candidate.GetPositionY(), center.GetPositionZ(), 8.0f);
+    if (!snap.ok || !UsableStandoff(map, center, maxRadius, snap.x, snap.y, snap.z))
+        return false;
 
-    // Ring of standoff points around the center, ordered bot-side first (shortest
-    // reposition / most likely to round the same corner). Take the first that
-    // snaps, sits within maxRadius, has LOS to the center, and is reachable.
-    std::vector<Position> const cands =
-        DungeonClearMath::StandoffCandidates(center, bot->GetPosition(), ringRadius,
-                                             /*ringPoints*/ 7);
+    if (leashCenter &&
+        !HealLeashRegistry::WithinLeash(leashCenter->GetPositionX(),
+                                        leashCenter->GetPositionY(), leashRadius,
+                                        snap.x, snap.y))
+        return false;
 
-    constexpr float kEyeBump = 2.0f;  // eye height for the LOS ray (cf. ChordClear)
-    for (Position const& c : cands)
-    {
-        NavmeshSnap::Result const snap =
-            NavmeshSnap::Snap(map, c.GetPositionX(), c.GetPositionY(), cz, 8.0f);
-        if (!snap.ok)
-            continue;
+    PathGenerator gen(bot);
+    gen.CalculatePath(snap.x, snap.y, snap.z, /*forceDest*/ false);
+    if (gen.GetPathType() != PATHFIND_NORMAL || (admit && !admit(gen.GetPath())))
+        return false;
 
-        float const sdx = snap.x - cx;
-        float const sdy = snap.y - cy;
-        if (std::sqrt(sdx * sdx + sdy * sdy) > maxRadius)
-            continue;
-
-        // Never a standoff in a persistent hazard: a regroup or heal reposition
-        // is somewhere the bot will STAND, which is exactly what PointIsHot is
-        // for (the BRD Iron Hall's statues, where this used to park healers).
-        if (DcHazard::PointIsHot(bot, snap.x, snap.y, snap.z))
-            continue;
-
-        if (leashCenter &&
-            !HealLeashRegistry::WithinLeash(leashCenter->GetPositionX(),
-                                            leashCenter->GetPositionY(), leashRadius,
-                                            snap.x, snap.y))
-            continue;
-
-        if (!map->isInLineOfSight(snap.x, snap.y, snap.z + kEyeBump, cx, cy,
-                                  cz + kEyeBump, bot->GetPhaseMask(),
-                                  LINEOFSIGHT_CHECK_VMAP,
-                                  VMAP::ModelIgnoreFlags::Nothing))
-            continue;
-
-        PathGenerator gen(bot);
-        gen.CalculatePath(snap.x, snap.y, snap.z, /*forceDest*/ false);
-        if (gen.GetPathType() != PATHFIND_NORMAL)
-            continue;
-
-        x = snap.x;
-        y = snap.y;
-        z = snap.z;
-        return true;
-    }
-    return false;
+    x = snap.x;
+    y = snap.y;
+    z = snap.z;
+    return true;
 }
 
 // The shared "DcGlideDriver". One tick of a continuous escort-spline glide along
