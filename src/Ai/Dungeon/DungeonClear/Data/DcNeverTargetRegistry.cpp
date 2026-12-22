@@ -4,6 +4,7 @@
  */
 
 #include "DcNeverTargetRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakTemple.h"
 
 namespace
 {
@@ -254,6 +255,7 @@ namespace
     // — that is difficulty, not a fixed point the party can never move.
     DcNeverTargetRow const kRows[] =
     {
+        { 209, DcZulFarrakTemple::Weegli }, // Weegli runs to the door, not into Bly's fight
         { 576, 26793 },  // The Nexus — Crystalline Frayer (seed pod; unkillable until Ormorok dies)
         { 619, 30111 },  // Ahn'kahet — Twilight Worshipper (Jedoga's kneeling congregation, 65yd out)
         { 619, 30385 },  // Ahn'kahet — Twilight Volunteer (24/25 permanently unattackable; the 25th walks in)

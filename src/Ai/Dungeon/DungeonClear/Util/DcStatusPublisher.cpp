@@ -174,12 +174,11 @@ namespace
             botAI->GetAiObjectContext()
                 ->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)
                 ->Get();
-        if (!next.has_value() || next->kind != DungeonAnchorKind::Boss ||
-            next->encounterIndex >= 32)
+        if (!next || (next->kind == DungeonAnchorKind::Objective && !next->objectiveKillMask))
             return false;
         InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
         uint32 const mask = inst ? inst->GetCompletedEncounterMask() : 0u;
-        return (mask & (1u << next->encounterIndex)) != 0u;
+        return next->DoneByMask(mask);
     }
 }
 

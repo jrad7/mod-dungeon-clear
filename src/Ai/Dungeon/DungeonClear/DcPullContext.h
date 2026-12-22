@@ -6,6 +6,7 @@
 #ifndef _PLAYERBOT_DCPULLCONTEXT_H
 #define _PLAYERBOT_DCPULLCONTEXT_H
 
+#include <optional>
 #include <vector>
 
 #include "ObjectGuid.h"
@@ -459,6 +460,28 @@ struct DcPullContext
     {
         return phase == DcPullPhase::Idle && scoutAggroMs != 0 &&
                nowMs - scoutAggroMs < windowMs;
+    }
+
+    // Ordinary phase changes do not restart the checkpoint after a tag or fallback.
+    std::optional<uint32> zfPoolOpeningSince; // getMSTime() can wrap to zero
+    bool zfPoolOpeningFinished = false;
+
+    bool CanOpenZfPool() const
+    {
+        return phase == DcPullPhase::Idle && scriptedStage < 0 && !zfPoolOpeningFinished;
+    }
+
+    // Off and On go back to the chosen setting. Dynamic normally keeps
+    // its latch until the governor decides again. The pool can hand back
+    // DURING combat, when the governor cannot reclassify a forced pull.
+    std::optional<bool> ReleaseScriptedMode(uint32 setting)
+    {
+        if (!scriptedForced)
+            return std::nullopt;
+        scriptedForced = false;
+        if (setting == 2u && !zfPoolOpeningSince)
+            return std::nullopt;
+        return setting == 1u;
     }
 
     void Reset() { *this = DcPullContext{}; }

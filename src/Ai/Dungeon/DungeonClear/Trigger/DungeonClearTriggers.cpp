@@ -4,6 +4,7 @@
  */
 
 #include "DungeonClearTriggers.h"
+#include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 
@@ -1221,6 +1222,11 @@ bool DungeonClearPullTrigger::IsActive()
     Map* map = bot->GetMap();
     if (!map || !map->IsDungeon())
         return false;
+
+    // A checkpoint can arm a scripted pull before the normal target scan,
+    // even when ordinary pulls are off. The action rechecks this gate.
+    if (DcActionShared::ZfPoolCheckpointDue(bot, context))
+        return true;
 
     // `dungeon clear pull mode current` refreshes the Dynamic (pull setting == 2)
     // Leeroy/Advanced verdict for THIS tick and returns the behavioural pull-mode

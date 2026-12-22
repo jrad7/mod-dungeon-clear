@@ -21,6 +21,7 @@
 #include "Player.h"
 #include "InstanceScript.h"
 #include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
+#include "Ai/Dungeon/DungeonClear/Value/DungeonClearPullModeCurrentValue.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
@@ -151,24 +152,6 @@ namespace
         bot->StopMovingOnCurrentPos();
     }
 
-    // Clears the in-flight advanced-pull maneuver (phase / dwell timer / camp /
-    // abort target) WITHOUT touching the pull-mode toggle. Used wherever the run
-    // is interrupted (pause, skip, resume, go) so any maneuver mid-flight ends and
-    // the party is released (the reaper sees a non-holding phase next tick), while
-    // the player's pull-mode preference for the rest of the run is preserved.
-    void ResetPullTransient(AiObjectContext* context)
-    {
-        // One owned struct, one reset: the whole advanced-pull FSM — phase, dwell
-        // timer, camp, breadcrumb trail, abort + tag latches, and the Dynamic
-        // verdict (decision + per-pack latch + re-check throttle) — clears in
-        // lockstep. This is what makes the "stale latch survives pause/skip/resume"
-        // bug class structurally impossible: there is exactly one thing to reset,
-        // so a field can never be forgotten at one of the 8 call sites. The tag
-        // latch and breadcrumb trail used to be omitted here, which is why a stale
-        // tag from the previous engagement could make the next pull skip its run-in.
-        context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().Reset();
-    }
-
     // Applies an advanced-pull preference (0 Off / 1 On / 2 Dynamic) to the live
     // run state: stores the tri-state setting, keeps the behavioral bool in
     // lock-step (true only for On — Dynamic, like Off, starts disarmed and hands
@@ -185,10 +168,15 @@ namespace
         context->GetValue<bool>(DcKey::PullMode)->Set(active);
         DcLeaderSignal::SetLeaderDazeImmunity(bot, active);
         if (active)
-            context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().camp =
-                Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        {
+            // A live scripted stage owns its camp, even when the tank has
+            // already left it to make the tag.
+            auto& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+            if (pull.scriptedStage < 0)
+                pull.camp = Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        }
         else
-            ResetPullTransient(context);
+            DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
     }
 
     // Shared resume path. Rebuilds the transient navigation cache so Advance
@@ -198,7 +186,7 @@ namespace
     // whole point of resume vs. a fresh `dc on`. Used by both the manual
     // `dc pause` resume branch and the door auto-resume; the caller announces
     // afterward (the two phrase it differently).
-    void ResetForResume(AiObjectContext* context)
+    void ResetForResume(Player* bot, AiObjectContext* context)
     {
         // One reset clears the whole approach FSM in lockstep — the stuck/
         // recovery counters, the pursuit/dead-end latches, the loot-yield anchor,
@@ -216,7 +204,7 @@ namespace
         // Named pause-cluster teardown: paused flag + reason + auto-paused door in
         // lockstep. Boss progress is deliberately untouched — resume, not fresh run.
         DcRun::Of(context).OnResume();
-        ResetPullTransient(context);
+        DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
     }
 }
 
@@ -378,7 +366,7 @@ bool DcOnAction::Execute(Event event)
     // Named pause-cluster teardown so a fresh run can never start paused / with a
     // stale reason or auto-paused door. (enabled was just set true above.)
     DcRun::Of(context).OnResume();
-    ResetPullTransient(context);
+    DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
     // Start the run already in whatever advanced-pull mode was requested. The
     // preference lives in `dungeon clear pull setting` and survives the disabled
     // window, so `dc pull off/on/dynamic` issued BEFORE `dc on` takes effect the
@@ -516,7 +504,7 @@ bool DcSkipAction::Execute(Event event)
     skipped.insert(current->entry);
 
     // New target gets a clean slate (abort any in-flight pull on the old target).
-    ResetPullTransient(context);
+    DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
     DcRun::Of(context).selectedBossEntry = 0u;
     // New target gets a clean approach FSM: counters, latches, loot-yield anchor,
     // position sentinel + committed boss, and the long-path cache (so the next
@@ -796,14 +784,12 @@ bool DcBossesAction::Execute(Event event)
 
     for (DungeonBossInfo const& info : panelRows)
     {
-        // Travel objectives (BossRosterRegistry) are not creatures and carry no
-        // kill-bit — their completion is the cleared-anchor latch. Report them
-        // as a labelled line so the panel shows the event waypoint and whether
-        // the tank has reached it.
+        // An event objective may already have kill credit before the next
+        // out-of-combat tick can latch its arrival.
         if (info.kind == DungeonAnchorKind::Objective)
         {
             std::string const objStatus =
-                cleared.count(info.entry) ? "dead"
+                cleared.count(info.entry) || info.DoneByMask(completedMask) ? "dead"
                 : skipped.count(info.entry) ? "skipped"
                                             : "alive";
             std::string const objName = "Objective: " + info.name;
@@ -1176,17 +1162,17 @@ bool DcGoAction::Execute(Event event)
         return false;
     }
 
+    InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
+    uint32 const completedMask = inst ? inst->GetCompletedEncounterMask() : 0u;
     if (matched->kind == DungeonAnchorKind::Objective &&
-        AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors).count(matched->entry))
+        (matched->DoneByMask(completedMask) ||
+         AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors).count(matched->entry)))
     {
         DcRefuse(botAI, bot, "Objective " + matched->name + " is already done.");
         return false;
     }
 
-    InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
-    uint32 const completedMask = inst ? inst->GetCompletedEncounterMask() : 0u;
-    if (matched->kind == DungeonAnchorKind::Boss &&
-        matched->encounterIndex < 32 && (completedMask & (1u << matched->encounterIndex)))
+    if (matched->kind == DungeonAnchorKind::Boss && matched->DoneByMask(completedMask))
     {
         DcRefuse(botAI, bot, "Boss " + matched->name + " is already dead (encounter complete).");
         return false;
@@ -1224,7 +1210,7 @@ bool DcGoAction::Execute(Event event)
     // tank actually starts moving toward it instead of holding.
     DcRun::Of(context).paused = false;
     // Abort any in-flight pull on the old target before routing to the new one.
-    ResetPullTransient(context);
+    DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
 
     // Route to the new target with a clean approach FSM: counters, latches,
     // loot-yield anchor, position sentinel + committed boss, and the long-path
@@ -1302,7 +1288,7 @@ bool DcPauseAction::Execute(Event event)
         // Abort any in-flight pull so the party is released as we hold (the reaper
         // un-passives once the phase is no longer holding). Pull mode itself is
         // kept so resume re-enables the feature.
-        ResetPullTransient(context);
+        DungeonClearPullModeCurrentValue::ResetPullTransient(bot, context);
 
         // Stop the in-flight advance glide so it doesn't coast to its endpoint.
         // Only out of combat: mid-fight the combat engine owns movement and we
@@ -1326,7 +1312,7 @@ bool DcPauseAction::Execute(Event event)
 
     // Rebuild the transient navigation cache and clear the pause flags. Boss
     // progress is preserved (see ResetForResume).
-    ResetForResume(context);
+    ResetForResume(bot, context);
 
     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
     std::string const target = next.has_value() ? next->name : "the next boss";
@@ -1351,7 +1337,7 @@ bool DcResumeOnDoorOpenedAction::Execute(Event event)
     if (AnyPartyMemberDead(bot) && !DcRezRecovery::CanRecover(bot))
         return false;
 
-    ResetForResume(context);
+    ResetForResume(bot, context);
 
     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
     std::string const target = next.has_value() ? next->name : "the next boss";

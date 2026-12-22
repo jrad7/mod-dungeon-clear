@@ -12,6 +12,8 @@
 
 #include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Data/ZulFarrakPoolPull.h"
+#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 
 // The scripted-pull plans on Magisters' Terrace (585): Selin Fireheart's room
 // (orders 0-1) and the Delrissa rotunda (orders 2-6).
@@ -195,6 +197,91 @@ namespace
         return {s.standX + (nearest.first - s.standX) * f,
                 s.standY + (nearest.second - s.standY) * f};
     }
+}
+
+TEST(DcScriptedPullTest, VelrathaStopsAWindowOrPointMoveAtTheWestboundCheckpoint)
+{
+    using namespace DcZulFarrakPoolPull;
+    G3D::Vector3 const approach(1780.0f, 1130.0f, 9.0f);
+    G3D::Vector3 const beyond(1700.0f, 1180.0f, 13.0f);
+    auto const crossing = CheckpointCrossing(approach, beyond);
+    ASSERT_TRUE(crossing);
+    EXPECT_FLOAT_EQ(crossing->x, CheckpointX);
+    EXPECT_FLOAT_EQ(crossing->y, 1143.4375f);
+    EXPECT_FLOAT_EQ(crossing->z, 10.075f);
+    EXPECT_TRUE(InCheckpoint(crossing->x, crossing->y, crossing->z));
+    EXPECT_FALSE(InCheckpoint(beyond.x, beyond.y, beyond.z));
+    EXPECT_FALSE(CheckpointCrossing(beyond, approach)); // the return leg
+    EXPECT_FALSE(CheckpointCrossing(G3D::Vector3(1780.0f, 1145.0f, 20.0f),
+                                    G3D::Vector3(1700.0f, 1145.0f, 20.0f)));
+    EXPECT_FALSE(CheckpointCrossing(G3D::Vector3(1780.0f, 1190.0f, 9.0f),
+                                    G3D::Vector3(1700.0f, 1190.0f, 9.0f)));
+}
+
+TEST(DcScriptedPullTest, VelrathaDoesNotReplaceOrdinaryPullsOrQuarantineThePool)
+{
+    using namespace DcZulFarrakPoolPull;
+    EXPECT_TRUE(IsApproach(MapId, BossEntry));
+    EXPECT_FALSE(IsApproach(MapId, 7273)); // Gahz'rilla
+    EXPECT_FALSE(IsApproach(MGT, BossEntry));
+    EXPECT_FALSE(ScriptedPullRegistry::HasRows(MapId)); // Rows/HasRows feed social quarantine.
+    EXPECT_TRUE(ScriptedPullRegistry::Rows(MapId).empty());
+
+    ScriptedPullStage const* const stage = ScriptedPullRegistry::Find(MapId, StageOrder);
+    ASSERT_NE(stage, nullptr);
+    EXPECT_TRUE(stage->bodyPull);
+    EXPECT_FALSE(ScriptedPullRegistry::InPack(*stage, 1715.91f, 1154.12f, 8.99f));
+    EXPECT_FALSE(ScriptedPullRegistry::InPack(*stage, 1716.0f, 1186.5f, 18.0f));
+    EXPECT_FALSE(ScriptedPullRegistry::IsPackEntry(*stage, BossEntry));
+}
+
+TEST(DcScriptedPullTest, VelrathaPhaseDeadlinesNeverExtendTheOpening)
+{
+    using namespace DcZulFarrakPoolPull;
+    uint32 constexpr start = 1000;
+    EXPECT_FALSE(OpeningTimedOut(7999, start, start, WaitMs));
+    EXPECT_TRUE(OpeningTimedOut(8000, start, start, WaitMs));
+
+    uint32 constexpr parkedFrom = 7999;
+    EXPECT_FALSE(OpeningTimedOut(17998, start, parkedFrom, ParkMs));
+    EXPECT_TRUE(OpeningTimedOut(17999, start, parkedFrom, ParkMs));
+
+    uint32 constexpr tagFrom = 17998;
+    EXPECT_FALSE(OpeningTimedOut(27999, start, tagFrom, TagMs));
+    EXPECT_TRUE(OpeningTimedOut(28000, start, tagFrom, TagMs)); // total budget, not full tag budget
+    EXPECT_TRUE(OpeningTimedOut(15000, start, 2000, TagMs));   // tag budget can also expire first
+    EXPECT_TRUE(OpeningTimedOut(4000, 0xfffffff0u, 0xfffffff0u, 4016));
+}
+
+TEST(DcScriptedPullTest, VelrathaHandsBackTheChosenModeEvenDuringCombat)
+{
+    DcPullContext pull;
+    pull.zfPoolOpeningSince = 0u; // the checkpoint can open on the tick getMSTime() wraps
+    for (uint32 setting : {0u, 1u, 2u})
+    {
+        pull.scriptedForced = true;
+        EXPECT_EQ(pull.ReleaseScriptedMode(setting), std::optional<bool>(setting == 1u));
+        EXPECT_FALSE(pull.ReleaseScriptedMode(setting).has_value()); // do not disarm a later ordinary pull
+    }
+
+    pull.Reset();
+    pull.scriptedForced = true;
+    EXPECT_FALSE(pull.ReleaseScriptedMode(2u).has_value()); // ordinary Dynamic plans retain their latch
+}
+
+TEST(DcScriptedPullTest, VelrathaDoesNotRetryAfterHandingBackToOrdinaryPulls)
+{
+    DcPullContext pull;
+    EXPECT_TRUE(pull.CanOpenZfPool());
+    pull.Transition(DcPullPhase::Forming, 1000); // An ordinary patrol pull gets to finish.
+    EXPECT_FALSE(pull.CanOpenZfPool());
+    pull.Transition(DcPullPhase::Idle, 2000);
+    EXPECT_TRUE(pull.CanOpenZfPool());
+
+    pull.zfPoolOpeningFinished = true;
+    pull.Transition(DcPullPhase::Forming, 3000);
+    pull.Transition(DcPullPhase::Idle, 4000);
+    EXPECT_FALSE(pull.CanOpenZfPool()); // No second checkpoint after fallback.
 }
 
 TEST(DcScriptedPullTest, MagistersTerraceCarriesTwoIndependentPlans)

@@ -7,6 +7,13 @@
 
 #include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 
+TEST(DcNeverTargetRegistryTest, LeaveWeegliToOpenTheDoorButFightBly)
+{
+    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(209, 7607));
+    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(209, 7604));
+    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(208, 7607));
+}
+
 // The Nexus's Crystalline Frayer is the row this registry exists for. It cannot
 // be killed while Ormorok lives (npc_crystalline_frayer::DamageTaken discards the
 // lethal hit and parks the mob in a 90s seed pod, from which it returns at full

@@ -95,7 +95,7 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
     std::unordered_set<uint32> const& skipped =
         AI_VALUE(std::unordered_set<uint32>&, DcKey::Skipped);
 
-    // Travel objectives (BossRosterRegistry) have no kill-bit; once reached they
+    // Most travel objectives have no kill-bit; once reached they
     // are latched here by DcObjectiveArriveAction so they drop out of the
     // candidate list exactly like a killed boss.
     std::unordered_set<uint32> const& cleared =
@@ -154,8 +154,7 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
                 bool invalid = false;
                 if (cleared.count(info.entry) || info.skipByDesign)
                     invalid = true;
-                else if (info.kind == DungeonAnchorKind::Boss &&
-                         info.encounterIndex < 32 && (completedMask & (1u << info.encounterIndex)))
+                else if (info.DoneByMask(completedMask))
                     invalid = true;
                 else if (DcAnchorDoneByInstanceScript(info, inst))
                     invalid = true;
@@ -222,12 +221,8 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
         if (cleared.count(info.entry))
             continue;
 
-        // Authoritative: this encounter is already complete in this instance.
-        // Objectives never carry a real kill-bit, so the mask is consulted for
-        // Boss anchors only (an objective's ordering index could otherwise
-        // collide with an unrelated boss's set bit and vanish prematurely).
-        if (info.kind == DungeonAnchorKind::Boss &&
-            info.encounterIndex < 32 && (completedMask & (1u << info.encounterIndex)))
+        // Only explicitly linked objectives can finish on a boss kill.
+        if (info.DoneByMask(completedMask))
             continue;
 
         // Non-DBC door-gating boss (e.g. the Mechanar Gatewatchers): no

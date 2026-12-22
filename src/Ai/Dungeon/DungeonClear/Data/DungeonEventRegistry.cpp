@@ -392,6 +392,13 @@ EventBuilder& EventBuilder::WaitForSpawn(uint32 creatureEntry, bool wantAlive, u
     return *this;
 }
 
+EventBuilder& EventBuilder::WaitForAttackableSpawn(uint32 creatureEntry, uint32 timeoutMs)
+{
+    WaitForSpawn(creatureEntry, true, timeoutMs);
+    _ev.steps.back().waitAttackable = true;
+    return *this;
+}
+
 EventBuilder& EventBuilder::WaitForGOState(uint32 goEntry, uint32 wantState,
                                            uint32 timeoutMs, float searchRadius)
 {

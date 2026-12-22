@@ -10,6 +10,9 @@
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 
 class PlayerbotAI;
+class Player;
+class AiObjectContext;
+struct DcPullContext;
 
 // Order-independent live read of the behavioural `dungeon clear pull mode` bool.
 //
@@ -38,6 +41,9 @@ class PlayerbotAI;
 class DungeonClearPullModeCurrentValue : public CalculatedValue<bool>
 {
 public:
+    static void ReleaseScriptedMode(Player* bot, AiObjectContext* ctx, DcPullContext& pull);
+    static void ResetPullTransient(Player* bot, AiObjectContext* ctx);
+
     DungeonClearPullModeCurrentValue(PlayerbotAI* botAI)
         : CalculatedValue<bool>(botAI, DcKey::PullModeCurrent, 1)
     {

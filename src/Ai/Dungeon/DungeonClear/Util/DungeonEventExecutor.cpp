@@ -119,8 +119,11 @@ namespace
     bool AnyGateCreaturePresent(Player* bot, EventStep const& step)
     {
         for (uint32 entry : EventStepGateEntries(step))
-            if (bot->FindNearestCreature(entry, DC_EVENT_CREATURE_SCAN, /*alive*/ step.wantAlive))
+        {
+            Creature* creature = bot->FindNearestCreature(entry, DC_EVENT_CREATURE_SCAN, step.wantAlive);
+            if (creature && (!step.waitAttackable || bot->IsValidAttackTarget(creature)))
                 return true;
+        }
         return false;
     }
     // Range from which a creature can be gossiped (mirrors the core's

@@ -97,6 +97,8 @@
 #include "Ai/Dungeon/DungeonClear/DungeonClearValueContext.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/BlackrockDepthsLyceum.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakRamp.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakTemple.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStratTrapAlley.h"
@@ -680,6 +682,39 @@ private:
     uint32 _gateSweepAccumMs = 0;
 };
 
+// Combat movement can outlive the decision that issued it. Stop a chase
+// before Unit::Update advances the spline, even between AI ticks.
+class DungeonClearZfMovementScript : public PlayerScript
+{
+public:
+    DungeonClearZfMovementScript()
+        : PlayerScript("DungeonClearZfMovementScript", {PLAYERHOOK_ON_BEFORE_UPDATE}) {}
+
+    void OnPlayerBeforeUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (player->GetMapId() != DcZulFarrakRamp::MapId || !player->IsInWorld() || !DcModule::IsEnabled())
+            return;
+        DcZulFarrakRamp::BrakeDownhillMovement(player);
+        DcZulFarrakTemple::ReleaseWeegli(player);
+    }
+};
+
+class DungeonClearZfTempleScript : public UnitScript
+{
+public:
+    DungeonClearZfTempleScript()
+        : UnitScript("DungeonClearZfTempleScript", true, {UNITHOOK_ON_DAMAGE}) {}
+
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+        using namespace DcZulFarrakTemple;
+        if (!damage || !attacker || !victim || !victim->EntryEquals(Weegli, Nekrum, Sezziz) ||
+            !victim->IsInWorld() || victim->GetMapId() != DcZulFarrakRamp::MapId || !DcModule::IsEnabled())
+            return;
+        DcZulFarrakTemple::OnDamage(attacker, victim, damage);
+    }
+};
+
 // WORKAROUND for an upstream Zul'Farrak core-script typo (fixed on branch
 // fix/zf-sezziz-summon-coords): Shadowpriest Sezz'ziz's summon table lists
 // several add coords as x=895 instead of 1895, so during his fight he summons
@@ -913,6 +948,8 @@ void AddSC_dungeon_clear_module()
     new DungeonClearSpectatorDeathGuardScript();
     new DungeonClearLeaderFirstHitScript();
     new DungeonClearReaperScript();
+    new DungeonClearZfMovementScript();
+    new DungeonClearZfTempleScript();
     new DungeonClearZfStraySummonScript();
     new DungeonClearStratFallenCritterScript();
     new DungeonClearIronHallGuardianScript();

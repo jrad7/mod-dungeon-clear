@@ -19,6 +19,28 @@
 #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 
+void DungeonClearPullModeCurrentValue::ReleaseScriptedMode(Player* bot, AiObjectContext* ctx, DcPullContext& pull)
+{
+    if (!pull.scriptedForced)
+        return;
+    if (auto active = pull.ReleaseScriptedMode(ctx->GetValue<uint32>(DcKey::PullSetting)->Get()))
+    {
+        ctx->GetValue<bool>(DcKey::PullMode)->Set(*active);
+        DcLeaderSignal::SetLeaderDazeImmunity(bot, *active);
+    }
+}
+
+void DungeonClearPullModeCurrentValue::ResetPullTransient(Player* bot, AiObjectContext* ctx)
+{
+    // A skip, pause or death can interrupt a stage before the governor
+    // gets another tick. Resetting the FSM alone loses the handback marker.
+    DcPullContext& pull = ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+    ReleaseScriptedMode(bot, ctx, pull);
+    pull.Reset();
+    ctx->GetValue<DcTickMemo&>(DcKey::TickMemo)->Get().scriptedStage = -2;
+    ctx->GetValue<ObjectGuid>(DcKey::PullTarget)->Reset();
+}
+
 bool DungeonClearPullModeCurrentValue::Calculate()
 {
     DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
@@ -180,21 +202,7 @@ bool DungeonClearPullModeCurrentValue::Calculate()
         }
         return true;
     }
-    if (pull.scriptedForced)
-    {
-        pull.scriptedForced = false;
-        // Hand the bool back to the player's preference. Off (0) / On (1) keep it in
-        // lock-step with the setting exactly as ApplyPullSetting does; Dynamic (2) is
-        // the governor's to own, so leave both the bool and the immunity to the
-        // UpdateDynamicPullMode call immediately below.
-        uint32 const setting = context->GetValue<uint32>(DcKey::PullSetting)->Get();
-        if (setting != 2u)
-        {
-            bool const active = (setting == 1u);
-            context->GetValue<bool>(DcKey::PullMode)->Set(active);
-            DcLeaderSignal::SetLeaderDazeImmunity(bot, active);
-        }
-    }
+    ReleaseScriptedMode(bot, context, pull);
 
     // FIGHT-IN-PLACE ROOM (FightInPlaceRegistry) — force the mode Off, same single
     // switch as the anchored-event override above and for the same reason: the room

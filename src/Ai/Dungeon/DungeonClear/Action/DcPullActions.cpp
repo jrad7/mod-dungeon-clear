@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "CombatManager.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DBCStores.h"
@@ -37,6 +38,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ZulFarrakPoolPull.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproachIo.h"
@@ -48,6 +50,10 @@
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcDoorPolicy.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcNoStopZone.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/NavmeshSnap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTankForm.h"
@@ -456,6 +462,137 @@ namespace
     // of flickering in/out and never letting the tank tag.
     constexpr float DC_PULL_SET_RADIUS = 8.0f;
 
+    constexpr float ZF_POOL_STAND_ARRIVE = 3.0f;
+
+    ScriptedPullStage const* PoolStage(Player* tank, DcPullContext const& pull)
+    {
+        using namespace DcZulFarrakPoolPull;
+        return tank->GetMapId() == MapId && pull.scriptedStage == StageOrder
+            ? ScriptedPullRegistry::Find(MapId, StageOrder) : nullptr;
+    }
+
+    bool PoolFollowerInCombat(Player* tank)
+    {
+        if (Group* group = tank->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->GetSource(); member && member != tank &&
+                    member->IsAlive() && member->GetMap() == tank->GetMap() &&
+                    member->IsInCombat() && !member->GetCombatManager().GetPvECombatRefs().empty())
+                    return true;
+        return false;
+    }
+
+    // Check the destination and the straight approach. Leave room for the
+    // follower slots and for a guard to move before the next AI update.
+    bool PoolLaneTooClose(Player* tank, Creature const* guard, Position const& end, float margin)
+    {
+        using DungeonClearMath::PointSegmentDist2d;
+        return PointSegmentDist2d(guard->GetPositionX(), guard->GetPositionY(),
+                                  tank->GetPositionX(), tank->GetPositionY(),
+                                  end.GetPositionX(), end.GetPositionY()) <=
+               guard->GetAggroRange(tank) + margin;
+    }
+
+    bool PoolPatrolInLane(Player* tank, Position const& end, float margin)
+    {
+        auto const& spawns = tank->GetMap()->GetCreatureBySpawnIdStore();
+        for (uint32 const spawn : {81541u, 81550u})
+        {
+            auto const patrols = spawns.equal_range(spawn);
+            for (auto it = patrols.first; it != patrols.second; ++it)
+                if (Creature const* patrol = it->second;
+                    patrol->IsAlive() && PoolLaneTooClose(tank, patrol, end, margin))
+                    return true;
+        }
+        return false;
+    }
+
+    bool PoolTagLaneUnsafe(Player* tank, AiObjectContext* context, Position const& end)
+    {
+        if (PoolPatrolInLane(tank, end, 3.0f))
+            return true;
+        Creature const* boss = DcTargeting::GetLiveBoss(tank, context, DcZulFarrakPoolPull::BossEntry);
+        return boss && PoolLaneTooClose(tank, boss, end, 3.0f);
+    }
+
+    void RefreshPoolStage(AiObjectContext* context)
+    {
+        // The trigger pass may have read the old stage earlier this tick. Re-run
+        // the ordinary mode governor so it arms or hands back the follower hold.
+        DcTickMemo& memo = context->GetValue<DcTickMemo&>(DcKey::TickMemo)->Get();
+        memo.scriptedStage = -2;
+        context->GetValue<ObjectGuid>(DcKey::PullTarget)->Reset();
+        context->GetValue<bool>(DcKey::PullModeCurrent)->Get();
+    }
+
+    void ClearPoolCamp(DcPullContext& pull)
+    {
+        pull.camp = Position();
+        pull.campPublishedMs = 0;
+    }
+
+    void AbandonPoolOpening(Player* tank, AiObjectContext* context, DcPullContext& pull,
+                            uint32 now, char const* reason)
+    {
+        DC_PULL_DEBUG("[DC:{}] Velratha pool: {} -> ordinary encounter handling", tank->GetName(), reason);
+        pull.zfPoolOpeningFinished = true;
+        AbandonScriptedStage(pull);
+        pull.ClearDynamicVerdict();
+        pull.pullTarget = ObjectGuid::Empty;
+        pull.tagTarget = ObjectGuid::Empty;
+        pull.scoutAggroMs = 0;
+        ClearPoolCamp(pull);
+        DcMovement::StopBot(tank, DcMovement::Stop::HardPin);
+        DcMovement::ClearMovementWait(tank);
+        // Do not leave Engage latched with no camp and no scripted stage: if
+        // pulls are off, its normal cleanup trigger won't run.
+        pull.Transition(DcPullPhase::Idle, now);
+        RefreshPoolStage(context);
+    }
+
+    char const* PoolOpeningFailure(Player* tank, DcPullContext const& pull, uint32 now)
+    {
+        using namespace DcZulFarrakPoolPull;
+        if (pull.partyReleased ||
+            (pull.phase != DcPullPhase::Forming && pull.phase != DcPullPhase::Advancing))
+            return "camp released";
+        bool const parking = pull.phase == DcPullPhase::Forming;
+        if (OpeningTimedOut(now, *pull.zfPoolOpeningSince, pull.phaseSince, parking ? ParkMs : TagMs))
+            return parking ? "party did not reach camp" : "tag timed out";
+        if (PoolFollowerInCombat(tank))
+            return "follower in combat";
+        if (DcPartyState::HasDeadSameMapMember(tank))
+            return "party member dead";
+        if (PoolPatrolInLane(tank, pull.camp, 8.0f))
+            return "patrol returned to camp lane";
+        return nullptr;
+    }
+
+    Creature const* PoolBodyTag(Player* tank, DcPullContext const& pull, ScriptedPullStage const& stage)
+    {
+        if (pull.phase != DcPullPhase::Advancing || !pull.scriptedAtStandMs)
+            return nullptr;
+
+        Creature const* tagged = nullptr;
+        for (auto const& [guid, ref] : tank->GetCombatManager().GetPvECombatRefs())
+        {
+            if (ref->IsSuppressedFor(tank))
+                continue;
+            Creature const* enemy = ref->GetOther(tank)->ToCreature();
+            if (!enemy || !enemy->IsAlive() || !tank->IsHostileTo(enemy))
+                continue;
+            Position const& home = enemy->GetHomePosition();
+            if (guid != pull.pullTarget &&
+                !(ScriptedPullRegistry::IsPackEntry(stage, enemy->GetEntry()) &&
+                  ScriptedPullRegistry::InPack(stage, home.GetPositionX(), home.GetPositionY(), home.GetPositionZ())))
+                return nullptr; // A patrol or Velratha joined the opening too.
+            if (enemy->GetVictim() == tank || enemy->GetTarget() == tank->GetGUID())
+                if (!tagged || guid == pull.pullTarget)
+                    tagged = enemy;
+        }
+        return tagged;
+    }
+
     // Resolve the advanced-pull camp params (setback / camp-clear radius / drag cap)
     // from the run settings, widening the clearance and drag cap to the boss's skirt
     // when a room-aggro pre-clear with a skirt override is active (Sepethrea). Without
@@ -654,8 +791,87 @@ namespace
 }
 
 
+bool DcActionShared::ZfPoolCheckpointDue(Player* bot, AiObjectContext* context)
+{
+    using namespace DcZulFarrakPoolPull;
+    if (bot->GetMapId() != MapId || bot->IsInCombat() || bot->GetVehicle() ||
+        !InCheckpoint(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
+        return false;
+    DcPullContext const& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+    if (!pull.CanOpenZfPool())
+        return false;
+    auto const next = context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+    auto const& run = DcRun::Of(context);
+    return next && IsApproach(next->mapId, next->entry) && run.enabled && !run.paused &&
+           !DungeonEventExecutor::IsPullOwningEventDriving(bot, context) &&
+           !DcNoStopZone::IsInNoStopZone(bot, context) &&
+           !DcRezRecovery::IsPending(bot) &&
+           !context->GetValue<bool>(DcKey::Stock::HasAvailableLoot)->Get() &&
+           !context->GetValue<bool>(DcKey::Stock::CanLoot)->Get();
+}
+
+bool DcActionShared::TryZfPoolCheckpoint(PlayerbotAI* botAI, Player* bot, AiObjectContext* context)
+{
+    using namespace DcZulFarrakPoolPull;
+    if (bot->GetMapId() != MapId)
+        return false;
+    DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+    if (!pull.CanOpenZfPool())
+        return false;
+    if (!ZfPoolCheckpointDue(bot, context))
+    {
+        if (pull.zfPoolOpeningSince)
+            pull.zfPoolOpeningFinished = true;
+        return false;
+    }
+
+    uint32 const now = getMSTime();
+    if (!pull.zfPoolOpeningSince)
+    {
+        pull.zfPoolOpeningSince = now;
+        DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+        DcMovement::ClearMovementWait(bot);
+    }
+
+    // While waiting, do not publish the camp or make followers passive. The
+    // ordinary patrol and walk-in pulls are free to resume after this budget.
+    if (OpeningTimedOut(now, *pull.zfPoolOpeningSince, *pull.zfPoolOpeningSince, WaitMs) ||
+        PoolFollowerInCombat(bot))
+    {
+        pull.zfPoolOpeningFinished = true;
+        return true;
+    }
+    Position const camp(CampX, CampY, CampZ);
+    if (PoolPatrolInLane(bot, camp, 8.0f) ||
+        !DcTickMemoAccess::BetweenPullsReady(bot, context, /*requireNoLoot*/ true) ||
+        DcPartyState::HasDeadSameMapMember(bot))
+        return true;
+
+    ScriptedPullStage const& stage = *ScriptedPullRegistry::Find(MapId, StageOrder);
+    Unit* target = ScriptedPullRegistry::NearestPackMember(bot, context, stage);
+    if (!target || !DcEngageGeometry::IsPointLevelReachable(bot, CampX, CampY, CampZ))
+    {
+        pull.zfPoolOpeningFinished = true;
+        return true;
+    }
+
+    pull.PublishCamp(camp, now);
+    pull.scriptedStage = StageOrder;
+    pull.scriptedAtStandMs = 0;
+    pull.pullTarget = target->GetGUID();
+    pull.tagTarget = ObjectGuid::Empty;
+    pull.losPull = false;
+    DcTankForm::EnsureBearForm(botAI);
+    DcFaceIfNeeded(bot, target);
+    pull.Transition(DcPullPhase::Forming, now);
+    RefreshPoolStage(context);
+    return true;
+}
+
 bool DungeonClearPullAction::Execute(Event /*event*/)
 {
+    if (TryZfPoolCheckpoint(botAI, bot, context))
+        return true;
     DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
     Position& camp = pull.camp;
     uint32 const since = pull.phaseSince;
@@ -693,6 +909,28 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
     // resolved rather than resolving it twice.
     if (phase != DcPullPhase::Idle)
         DcTankForm::EnsureBearForm(botAI);
+
+    ScriptedPullStage const* const poolStage = PoolStage(bot, pull);
+    bool const poolOpening = poolStage && !pull.zfPoolOpeningFinished;
+    Unit* poolTarget = nullptr;
+    if (poolOpening)
+    {
+        char const* failure = PoolOpeningFailure(bot, pull, now);
+        if (!failure && (!next || next->entry != poolStage->bossEntry))
+            failure = "objective changed";
+        if (!failure)
+        {
+            poolTarget = ObjectAccessor::GetUnit(*bot, pull.pullTarget);
+            if (!poolTarget || !poolTarget->IsAlive() || !bot->IsValidAttackTarget(poolTarget) ||
+                !ScriptedPullRegistry::IsStageTarget(*poolStage, poolTarget))
+                failure = "pack left the pull lane";
+        }
+        if (failure)
+        {
+            AbandonPoolOpening(bot, context, pull, now, failure);
+            return true;
+        }
+    }
 
     switch (phase)
     {
@@ -1122,7 +1360,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             DcMovement::StopBot(bot, DcMovement::Stop::Soft);
             // Keep facing the pack across the multi-second dwell (idempotent —
             // re-faces only if the pack repositioned us off-axis).
-            DcFaceIfNeeded(bot, DcTargeting::GetPullTarget(botAI));
+            DcFaceIfNeeded(bot, poolOpening ? poolTarget : DcTargeting::GetPullTarget(botAI));
 
             // A SCRIPTED stage's camp can be a long way behind the tank — Selin's is
             // 42yd back down the corridor — and 8s does not reliably cover a 42yd
@@ -1136,14 +1374,15 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // applying while the tank is away tagging. Passive followers now take the
             // tight slot pin (see DcFollowerActions), so they settle far inside this
             // radius and it needs no margin.
-            uint32 const setTimeoutMs =
+            uint32 const setTimeoutMs = poolOpening ? DcZulFarrakPoolPull::ParkMs :
                 pull.scriptedStage >= 0
                     ? ScriptedPullTravelBudgetMs(bot->GetExactDist(&camp))
                     : DC_PULL_PARTY_SET_TIMEOUT_MS;
 
-            bool const partySet =
-                DcPullPlanner::IsPartySetAtCamp(bot, camp, DC_PULL_SET_RADIUS);
-            bool const formingTimedOut = (now - since) > setTimeoutMs;
+            bool const partySet = DcPullPlanner::IsPartySetAtCamp(bot, camp, DC_PULL_SET_RADIUS);
+            // A pool park timeout already aborted above; only ordinary pulls
+            // may proceed if this dwell expires before the party is set.
+            bool const formingTimedOut = !poolOpening && (now - since) > setTimeoutMs;
             if (!partySet && !formingTimedOut)
             {
                 DC_PULL_TRACE("[DC:{}] pull forming: waiting for party to set at camp "
@@ -1174,7 +1413,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
         {
             // Tag the pack. The moment combat starts the non-combat trigger stops
             // firing and DungeonClearPullManeuverAction drags it back to camp.
-            Unit* trash = next.has_value() ? DcTargeting::GetPullTarget(botAI) : nullptr;
+            Unit* trash = poolOpening ? poolTarget : (next ? DcTargeting::GetPullTarget(botAI) : nullptr);
             if (!trash)
             {
                 // Pack died / despawned before we tagged it — nothing to pull.
@@ -1256,8 +1495,13 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 {
                     Position const stand(stage->standX, stage->standY, stage->standZ);
                     float const toStand = bot->GetExactDist(&stand);
-                    if (toStand > DC_PULL_CAMP_ARRIVE)
+                    if (toStand > (poolOpening ? ZF_POOL_STAND_ARRIVE : DC_PULL_CAMP_ARRIVE))
                     {
+                        if (poolOpening && PoolTagLaneUnsafe(bot, context, stand))
+                        {
+                            AbandonPoolOpening(bot, context, pull, now, "stand lane blocked");
+                            return true;
+                        }
                         DC_PULL_TRACE("[DC:{}] scripted-pull: walking to the stand spot "
                                       "({:.1f}yd) before tagging", bot->GetName(), toStand);
                         bool const walked =
@@ -1269,6 +1513,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                         if (walked || bot->isMoving() ||
                             DcMoveDeferred(MovementPriority::MOVEMENT_COMBAT))
                             return true;
+                        if (poolOpening)
+                            return true; // No tag from outside the stand band.
                         // Couldn't move and not moving: the stand spot is wedged. Fall
                         // through to the ordinary tag rather than burning the whole
                         // leg budget standing still.
@@ -1635,7 +1881,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
 
             if (trashCreature && toTag <= tagStop)
             {
-                if (forceTag && !bot->IsInCombat())
+                if (forceTag && !poolOpening && !bot->IsInCombat())
                 {
                     // Pack too high-level to ever notice us on its own: force the tag
                     // with a melee swing so combat starts and the maneuver drag-back
@@ -1748,6 +1994,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 }
                 else
                 {
+                    if (poolOpening)
+                    {
+                        AbandonPoolOpening(bot, context, pull, now, "tag point off mesh");
+                        return true;
+                    }
                     DC_PULL_TRACE("[DC:{}] pull advancing: aggro-edge aim point "
                                   "({:.1f},{:.1f},{:.1f}) is off the mesh -> aiming at "
                                   "the pack", bot->GetName(), tagX, tagY, tagZ);
@@ -1868,6 +2119,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 tagY = avoid->GetPositionY();
                 tagZ = avoid->GetPositionZ();
             }
+            if (poolOpening && PoolTagLaneUnsafe(bot, context, Position(tagX, tagY, tagZ)))
+            {
+                AbandonPoolOpening(bot, context, pull, now, "tag lane blocked");
+                return true;
+            }
             // BAIL OUTRIGHT ONCE THE TANK IS FLAGGED.
             //
             // This branch normally goes silent the moment combat starts — the pull
@@ -1938,6 +2194,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Couldn't move, not moving, and not there: navmesh wedge. Abort to normal
             // engage. Unlatch any scripted stage on the way out — see
             // AbandonScriptedStage for what leaving it latched costs.
+            if (poolOpening)
+            {
+                AbandonPoolOpening(bot, context, pull, now, "tag path refused");
+                return true;
+            }
             pull.abortTarget = trash->GetGUID();
             AbandonScriptedStage(pull);
             DcSetPullPhase(context, DcPullPhase::Idle);
@@ -2006,6 +2267,7 @@ namespace
     //     !IsInCombat() — see the maneuver's Engage branch for what that cost.
     void EndCampFight(Player* bot, AiObjectContext* context, DcPullContext& pull)
     {
+            bool const poolStage = PoolStage(bot, pull) != nullptr;
             pull.abortTarget = ObjectGuid::Empty;
 
             // Engage-fizzle latch. The fight "ended" (tank out of combat) with
@@ -2095,6 +2357,11 @@ namespace
             pull.roomCampFight = false;
 
             DcSetPullPhase(context, DcPullPhase::Idle);
+            if (poolStage)
+            {
+                ClearPoolCamp(pull);
+                RefreshPoolStage(context);
+            }
             DC_PULL_DEBUG("[DC:{}] advanced-pull: camp fight done -> idle, ready for "
                           "next pull", bot->GetName());
     }
@@ -2217,6 +2484,33 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
     uint32 const now = getMSTime();
     DcPullPhase const phase = pull.phase;
     DcLatchRoomCampFight(bot, context, pull);
+
+    if (ScriptedPullStage const* stage = PoolStage(bot, pull))
+    {
+        if (!pull.zfPoolOpeningFinished)
+        {
+            if (char const* failure = PoolOpeningFailure(bot, pull, now))
+            {
+                AbandonPoolOpening(bot, context, pull, now, failure);
+                return false;
+            }
+            Creature const* tagged = PoolBodyTag(bot, pull, *stage);
+            if (!tagged)
+            {
+                AbandonPoolOpening(bot, context, pull, now, "combat before a tank-only body tag");
+                return false;
+            }
+            pull.pullTarget = tagged->GetGUID();
+            pull.tagTarget = pull.pullTarget;
+            pull.zfPoolOpeningFinished = true;
+            DC_PULL_DEBUG("[DC:{}] Velratha pool: tank body tag confirmed", bot->GetName());
+        }
+        else if (phase == DcPullPhase::Returning && PoolPatrolInLane(bot, camp, 8.0f))
+        {
+            AbandonPoolOpening(bot, context, pull, now, "patrol blocked the return lane");
+            return false;
+        }
+    }
 
     // Keep the tank daze-proof for the whole drag. Immunity (set with pull mode)
     // should stop Daze landing at all; strip it here too as a backstop so a

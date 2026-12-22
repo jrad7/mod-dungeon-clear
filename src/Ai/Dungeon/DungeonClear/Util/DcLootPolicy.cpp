@@ -375,23 +375,12 @@ std::string DcLootPolicy::DescribePendingBossLoot(Player* driver, std::vector<Du
     if (!map)
         return "";
 
-    std::unordered_set<uint32> bossEntries;
-    for (DungeonBossInfo const& info : bosses)
-        if (info.kind == DungeonAnchorKind::Boss && info.entry)
-            bossEntries.insert(info.entry);
-    if (bossEntries.empty())
-        return "";
-
     ItemQualities const threshold = group->GetLootThreshold();
-    for (auto const& kv : map->GetCreatureBySpawnIdStore())
+    auto pending = [driver, group, threshold](Creature* c)
     {
-        Creature* c = kv.second;
-        if (!c || c->IsAlive() || !bossEntries.count(c->GetEntry()))
-            continue;
-        if (!c->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) || c->GetLootRecipientGroup() != group)
-            continue;
-        if (!c->IsWithinDist(driver, kPendingBossLootRange))
-            continue;
+        if (!c || c->IsAlive() || !c->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) ||
+            c->GetLootRecipientGroup() != group || !c->IsWithinDist(driver, kPendingBossLootRange))
+            return false;
         for (LootItem const& item : c->loot.items)
         {
             if (item.is_looted || item.freeforall || item.is_underthreshold)
@@ -399,8 +388,28 @@ std::string DcLootPolicy::DescribePendingBossLoot(Player* driver, std::vector<Du
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.itemid);
             if (!proto || proto->Quality < uint32(threshold))
                 continue;
-            return c->GetName() + " has not been looted";
+            return true;
+        }
+        return false;
+    };
+
+    std::unordered_set<uint32> bossEntries;
+    for (DungeonBossInfo const& info : bosses)
+    {
+        if (info.kind == DungeonAnchorKind::Boss && info.entry)
+            bossEntries.insert(info.entry);
+        // A summoned boss like Gahz'rilla can finish the last objective
+        // before anyone has opened its corpse and started group rolls.
+        if (info.summonedBossEntry)
+        {
+            Creature* corpse = driver->FindNearestCreature(info.summonedBossEntry, kPendingBossLootRange, false);
+            if (pending(corpse))
+                return corpse->GetName() + " has not been looted";
         }
     }
+    if (!bossEntries.empty())
+        for (auto const& kv : map->GetCreatureBySpawnIdStore())
+            if (Creature* c = kv.second; c && bossEntries.count(c->GetEntry()) && pending(c))
+                return c->GetName() + " has not been looted";
     return "";
 }

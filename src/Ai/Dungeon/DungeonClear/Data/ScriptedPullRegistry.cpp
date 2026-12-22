@@ -16,6 +16,7 @@
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+#include "Ai/Dungeon/DungeonClear/Data/ZulFarrakPoolPull.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 #include "Playerbots.h"
 
@@ -659,6 +660,31 @@ namespace
         }();
         return kStages;
     }
+
+    // This stage is armed by the checkpoint, not by the generic arm radius.
+    // Keep it out of Rows/HasRows: those rows also feed social quarantine, and
+    // the pool plan must leave every creature's natural aggro unchanged.
+    ScriptedPullStage const& VelrathaPoolStage()
+    {
+        using namespace DcZulFarrakPoolPull;
+        static ScriptedPullStage const stage = []
+        {
+            ScriptedPullStage s;
+            s.mapId = MapId;
+            s.bossEntry = BossEntry;
+            s.order = StageOrder;
+            s.name = "Zul'Farrak — Velratha east pack";
+            s.campX = CampX; s.campY = CampY; s.campZ = CampZ;
+            s.standX = 1715.91f; s.standY = 1154.12f; s.standZ = 8.99f;
+            s.packX = 1716.0f; s.packY = 1186.5f; s.packZ = 9.0f;
+            s.packRadius = 8.0f;
+            s.packZBand = 4.0f;
+            s.entries = {5649, 5650, 7246};
+            s.bodyPull = true; // The plan cannot assume a ranged opener at this level.
+            return s;
+        }();
+        return stage;
+    }
 }
 
 bool ScriptedPullRegistry::HasRows(uint32 mapId)
@@ -682,6 +708,8 @@ ScriptedPullStage const* ScriptedPullRegistry::Find(uint32 mapId, int32 order)
 {
     if (order < 0)
         return nullptr;
+    if (mapId == DcZulFarrakPoolPull::MapId && order == DcZulFarrakPoolPull::StageOrder)
+        return &VelrathaPoolStage();
     for (ScriptedPullStage const& s : Table())
         if (s.mapId == mapId && s.order == static_cast<uint32>(order))
             return &s;
@@ -792,6 +820,11 @@ ScriptedPullStage const* ScriptedPullRegistry::DueStage(Player* bot, AiObjectCon
         return nullptr;
 
     uint32 const mapId = bot->GetMapId();
+    if (mapId == DcZulFarrakPoolPull::MapId)
+    {
+        DcPullContext const& pull = ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        return Find(mapId, pull.scriptedStage);
+    }
     if (!HasRows(mapId))
         return nullptr;
 

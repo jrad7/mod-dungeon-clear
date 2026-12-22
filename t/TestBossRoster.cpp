@@ -150,6 +150,28 @@ TEST(BossRosterRegistryTest, ZfGahzrillaObjectiveSortsAfterUkorz)
     ASSERT_GE(ukorzIdx, 0);
     EXPECT_GT(gahzIdx, ukorzIdx) << "Gahz'rilla must come after Ukorz (ordered last)";
     EXPECT_EQ(out[gahzIdx].eventId, 2u);
+    // The last boss has no static spawn; it must still be found before
+    // any group roll exists, when the final loot hold checks for a corpse.
+    EXPECT_EQ(out[gahzIdx].summonedBossEntry, 7273u);
+    EXPECT_EQ(out[ukorzIdx].summonedBossEntry, 0u);
+}
+
+TEST(BossRosterRegistryTest, ZfOnlyGahzrillaCreditCompletesTheGong)
+{
+    auto const out = BossRosterRegistry::Apply(209, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL),
+                                              {Boss(7795, 0, "Velratha", 209)});
+    auto const* pool = Find(out, BossRosterRegistry::ObjectiveEntry(2));
+    auto const* temple = Find(out, BossRosterRegistry::ObjectiveEntry(1));
+    ASSERT_NE(pool, nullptr);
+    ASSERT_NE(temple, nullptr);
+    EXPECT_FALSE(pool->DoneByMask(0));
+    EXPECT_FALSE(pool->DoneByMask(0x1fdu)); // every other bit through order index 8
+    EXPECT_TRUE(pool->DoneByMask(1u << 1));
+    EXPECT_FALSE(temple->DoneByMask(0xffu)); // Ukorz shares the summit's order index
+    auto const* velratha = Find(out, 7795);
+    ASSERT_NE(velratha, nullptr);
+    EXPECT_TRUE(velratha->DoneByMask(1u));
+    EXPECT_FALSE(velratha->DoneByMask(1u << 1));
 }
 
 // ZulFarrak FULL clear order: the DBC bits (Velratha 0, Antu'sul 2, Theka 3,

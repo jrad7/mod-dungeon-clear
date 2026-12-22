@@ -13,11 +13,15 @@
 #include "FollowActions.h"
 #include "GenericSpellActions.h"
 #include "InstanceScript.h"
+#include "MotionMaster.h"
 #include "Player.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Position.h"
 #include "ReachTargetActions.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakRamp.h"
+#include "Ai/Dungeon/DungeonClear/Data/Events/ZulFarrakTemple.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
@@ -25,11 +29,14 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcFlightLeg.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFollowerLifecycle.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLyceumCloseUpDecision.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcOculusPlan.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+#include "DcModuleEnable.h"
 
 // BLACKWING LAIR, the orb runner, and the hardest guard in the module: while this
 // bot holds Razorgore's possession, NOTHING it could do is worth doing.
@@ -304,6 +311,103 @@ static bool ChaseWakesSleepingRoomBoss(Player* bot, AiObjectContext* context, Ac
         chaseEnd, DcEngageGeometry::RoomAggroSphereRadius(tank, boss), boss->IsInCombat());
 }
 
+namespace
+{
+    bool CanGuardZulFarrakRamp(Player* bot)
+    {
+        return bot && bot->IsInWorld() && bot->GetMapId() == DcZulFarrakRamp::MapId &&
+            bot->IsAlive() && !bot->IsBeingTeleported() &&
+            !bot->IsCharmed() && !bot->IsFalling() && !bot->GetVehicle() && !bot->GetTransport() &&
+            !bot->HasUnitState(UNIT_STATE_LOST_CONTROL | UNIT_STATE_NOT_MOVE | UNIT_STATE_POSSESSED);
+    }
+
+    bool HoldsZulFarrakRamp(Player* bot)
+    {
+        using namespace DcZulFarrakRamp;
+
+        InstanceScript* script = DcTargeting::GetInstanceScript(bot);
+        // The event driver sleeps during combat. Read the live phase so the
+        // party can descend as soon as the bosses spawn, even mid-fight.
+        if (!script || !IsHoldingPhase(script->GetData(PyramidDataId)))
+            return false;
+
+        EventStep const* step = DcZulFarrakTemple::PartyStep(bot);
+        return step && step->kind == EventStepKind::MoveTo && step->instanceDataId == PyramidDataId &&
+               step->instanceDataMin == ReleasePhase;
+    }
+}
+
+bool DcZulFarrakRamp::VetoChase(Player* bot, PlayerbotAI* botAI, Action* action)
+{
+    // A follower can close on a hostile before the first hit flags it in combat.
+    if (!CanGuardZulFarrakRamp(bot) || botAI->GetMaster() == bot || !DcModule::IsEnabled())
+        return false;
+
+    auto* reach = dynamic_cast<ReachTargetAction*>(action);
+    std::string const& name = action->getName();
+    if (reach)
+    {
+        if (name == "reach party member to heal" || name == "reach party member to resurrect")
+            return false;
+    }
+    else if (!dynamic_cast<CastReachTargetSpellAction*>(action) &&
+             name != "demon charge" && name != "intercept on enemy healer" && name != "intercept on snare target")
+        return false;
+
+    Unit* target = action->GetTarget();
+    float const startY = bot->GetPositionY();
+    if (!target || !IsDownhillChase(startY, target->GetPositionY()) ||
+        !target->IsInWorld() || target->GetMap() != bot->GetMap() || !bot->IsValidAttackTarget(target))
+        return false;
+
+    if (reach)
+    {
+        float const range = name == "reach spell" || name == "reach pull"
+            ? botAI->GetRange("spell") : sPlayerbotAIConfig.MeleeDistance;
+        Point const start{bot->GetPositionX(), startY, bot->GetPositionZ()};
+        Point const destination{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
+        if (!IsDownhillChase(startY, ReachStepEnd(start, destination,
+                range + bot->GetCombatReach() + target->GetCombatReach()).y))
+            return false;
+    }
+
+    return HoldsZulFarrakRamp(bot);
+}
+
+void DcZulFarrakRamp::BrakeDownhillMovement(Player* bot)
+{
+    if (!CanGuardZulFarrakRamp(bot) || !DcModule::IsEnabled())
+        return;
+
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || botAI->GetMaster() == bot || (!bot->IsInCombat() && botAI->GetState() != BOT_STATE_COMBAT))
+        return;
+
+    MotionMaster* motion = bot->GetMotionMaster();
+    if (motion->GetMotionSlot(MOTION_SLOT_CONTROLLED))
+        return;
+
+    MovementGeneratorType const type = motion->GetCurrentMovementGeneratorType();
+    // A direct bot spline can have no active generator. Don't brake spell,
+    // forced or scripted movement types; those aren't combat pursuit.
+    if (type != CHASE_MOTION_TYPE && type != FOLLOW_MOTION_TYPE && type != POINT_MOTION_TYPE &&
+        type != IDLE_MOTION_TYPE)
+        return;
+
+    Point destination;
+    if (!motion->GetDestination(destination.x, destination.y, destination.z) ||
+        !IsDownhillChase(bot->GetPositionY(), destination.y))
+        return;
+
+    // Point splines do not identify their target. Leave healer positioning
+    // alone here; the action gate already filters their hostile reach moves.
+    if ((type != CHASE_MOTION_TYPE && PlayerbotAI::IsHeal(bot)) || !HoldsZulFarrakRamp(bot))
+        return;
+
+    motion->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
+    DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+}
+
 static bool ConflictsWithHealerHold(Player* bot, std::string const& name)
 {
     return DcCampHolds::Blocks(name,
@@ -320,6 +424,10 @@ float DungeonClearMultiplier::GetValue(Action* action)
 {
     if (!action || !botAI || !bot)
         return 1.0f;
+
+    // A bot can be combat-flagged before its engine switches to combat.
+    if (DcZulFarrakRamp::VetoChase(bot, botAI, action))
+        return 0.0f;
 
     std::string const& name = action->getName();
 
@@ -535,6 +643,9 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
 {
     if (!action || !botAI || !bot)
         return 1.0f;
+
+    if (DcZulFarrakRamp::VetoChase(bot, botAI, action))
+        return 0.0f;
 
     std::string const& name = action->getName();
 

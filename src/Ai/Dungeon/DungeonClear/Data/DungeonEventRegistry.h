@@ -279,6 +279,7 @@ struct EventStep
     uint32 count{1};         // KillCreature: alive-count that still blocks
     uint32 wantState{0};     // WaitForGameObjectState: target GOState value
     bool   wantAlive{true};  // WaitForSpawn: wait for alive (true) vs gone (false)
+    bool   waitAttackable{false}; // WaitForAttackableSpawn: a live but immune summon isn't ready
 
     // KillCreature only. When set, the DRIVING action (DcObjectiveArriveAction /
     // DcRunEventAction) actively walks the leader into the named creature via the
@@ -958,6 +959,7 @@ public:
     EventBuilder& Gossip(uint32 creatureEntry, int32 option, float searchRadius = 0.0f);
     EventBuilder& WaitForSpawn(uint32 creatureEntry, bool wantAlive = true,
                                uint32 timeoutMs = 0);
+    EventBuilder& WaitForAttackableSpawn(uint32 creatureEntry, uint32 timeoutMs);
     EventBuilder& WaitForGOState(uint32 goEntry, uint32 wantState,
                                  uint32 timeoutMs = 0, float searchRadius = 0.0f);
     EventBuilder& KillCreature(uint32 creatureEntry, uint32 count = 1,
