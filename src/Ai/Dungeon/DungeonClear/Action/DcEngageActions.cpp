@@ -336,6 +336,14 @@ bool DungeonClearEngageActionBase::EngageDirect(Unit* target)
     if (!target || !target->IsInWorld() || !target->IsAlive())
         return false;
 
+    if (DcPatrolIntercept::TryHold(bot, context, target))
+    {
+        DcApproachState& approach = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get();
+        approach.engageWalkTarget.Clear();
+        approach.engageWalkWatchTarget.Clear();
+        return true;
+    }
+
     bool const melee = botAI->IsMelee(bot);
     float const attackRange = melee
         ? (bot->GetCombatReach() + target->GetCombatReach() + 1.0f)
@@ -955,7 +963,7 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
     // does not win (DungeonClearMath::ShouldYieldToEngageWalk). Only while out of
     // combat — once the fight is on the combat engine owns the tank anyway.
     bool const engaged = EngageDirect(target);
-    if (engaged && !bot->IsInCombat())
+    if (engaged && !bot->IsInCombat() && !appr.patrolIntercept.Holding())
     {
         appr.engageWalkTarget = target->GetGUID();
         uint32 const nowMs = getMSTime();

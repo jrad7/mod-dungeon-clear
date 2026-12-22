@@ -768,7 +768,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             if (ScriptedPullStage const* stage =
                     DcTickMemoAccess::ScriptedStage(bot, context))
             {
-                pull.PublishCamp(Position(stage->campX, stage->campY, stage->campZ), now);
+                Position const stageCamp(stage->campX, stage->campY, stage->campZ);
+                if (DcPatrolIntercept::TryHold(bot, context, trash, &stageCamp))
+                    return true;
+                pull.PublishCamp(stageCamp, now);
                 pull.scriptedStage = static_cast<int32>(stage->order);
                 pull.losPull = false;   // the stand spot, not a camp LOS break
                 pull.pullTarget = trash->GetGUID();
@@ -875,6 +878,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             bool const roomLane = laneState == DcRoomLane::Ok;
             if (roomLane)
             {
+                if (DcPatrolIntercept::TryHold(bot, context, trash, &pull.laneCamp))
+                    return true;
                 if (!pull.HasCamp() || camp.GetExactDist2d(&pull.laneCamp) > 1.0f)
                     pull.PublishCamp(pull.laneCamp, now);
                 else
@@ -893,6 +898,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             }
             if (toTrash > commitRange && !roomLane)
             {
+                if (DcPatrolIntercept::TryHold(bot, context, trash))
+                    return true;
                 // Room-wide-aggro pre-clear (RoomAggroRegistry): the pull is aimed
                 // at a ROOM mob near a flagged boss, not a corridor pack. Yielding
                 // to Advance here would glide the tank toward the BOSS and wake it
@@ -1065,11 +1072,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             else
                 camped = DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
                                                         maxDrag, clearance, drag);
-            pull.PublishCamp(camped.has_value()
-                                 ? *camped
-                                 : Position(bot->GetPositionX(), bot->GetPositionY(),
-                                            bot->GetPositionZ()),
-                             now);
+            Position const& destination = camped ? *camped : bot->GetPosition();
+            if (!roomLane && DcPatrolIntercept::TryHold(bot, context, trash, &destination))
+                return true;
+            pull.PublishCamp(destination, now);
 
             // Record whether this is a line-of-sight pull (ranged pack, camp placed
             // to break LOS) so the addon status line can announce it. Mirrors the
@@ -1175,6 +1181,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Tag the pack. The moment combat starts the non-combat trigger stops
             // firing and DungeonClearPullManeuverAction drags it back to camp.
             Unit* trash = next.has_value() ? DcTargeting::GetPullTarget(botAI) : nullptr;
+            if (DcPatrolIntercept::TryHold(bot, context, trash, &camp))
+                return true;
             if (!trash)
             {
                 // Pack died / despawned before we tagged it — nothing to pull.
@@ -1190,7 +1198,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
 
             // Tag-leg budget: the camp-to-target span, so a pull-back's long haul
             // out to the boss gets a proportionate watchdog (see DcPullLegTimeoutMs).
-            if ((now - since) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
+            // The patrol guard may have advanced phaseSince to exclude its wait.
+            if (getMSTime() - pull.phaseSince > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
             {
                 // Stalled without aggro (e.g. the tag resisted and we never closed).
                 // Hand this pack to the normal walk-in engage so the run never hangs —
