@@ -6,9 +6,11 @@
 #ifndef _PLAYERBOT_DUNGEONCLEARACTIONS_H
 #define _PLAYERBOT_DUNGEONCLEARACTIONS_H
 
+#include <functional>
 #include <optional>
 
 #include "MovementActions.h"
+#include "MoveSplineInitArgs.h"
 #include "Position.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPbCompat.h"
@@ -100,9 +102,11 @@ protected:
     // both park a bot in the same validated band by one implementation.
     // `leashCenter`/`leashRadius` (optional): also reject any point farther than
     // leashRadius (2D) from leashCenter — see HealLeashRegistry.
+    // A caller can reject a route without giving up on the rest of the ring.
     bool FindStandoffPoint(Map* map, Position const& center, float ringRadius,
                            float maxRadius, float& x, float& y, float& z,
-                           Position const* leashCenter = nullptr, float leashRadius = 0.0f);
+                           Position const* leashCenter = nullptr, float leashRadius = 0.0f,
+                           std::function<bool(Movement::PointsArray const&)> const& admit = {});
 
     // What one glide tick did, so the caller can layer its own stall/park
     // bookkeeping without the driver needing the context.
