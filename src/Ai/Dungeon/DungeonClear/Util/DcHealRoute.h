@@ -34,19 +34,53 @@ namespace DcHealRoute
         return std::nullopt;
     }
 
-    // A Catmull-Rom leg can bow away from the chord we check. Its deviation
-    // is bounded by the largest change of adjacent steps times max(t(1-t)/2).
-    // Include the two virtual controls for the first and last tangents.
-    inline float CurvePadding(std::span<G3D::Vector3 const> controls)
+    // An exposed launch is different from an ordinary movement refusal. Only
+    // the former should advance the search; don't fight the movement arbiter.
+    enum class MoveResult { Unsafe, Yield, Moving };
+
+    template <typename Ring, typename Probe, typename Move, typename Fallback>
+    bool TryRegroup(Ring const& ring, Probe probe, Move move, Fallback fallback)
     {
-        float largestSq = 0.0f;
-        for (std::size_t i = 1; i + 1 < controls.size(); ++i)
+        for (auto const& point : ring)
         {
-            auto const incoming = controls[i] - controls[i - 1];
-            auto const outgoing = controls[i + 1] - controls[i];
-            largestSq = std::max(largestSq, (outgoing - incoming).squaredLength());
+            if (!probe(point))
+                continue;
+            MoveResult const result = move(true);
+            if (result != MoveResult::Unsafe)
+                return result == MoveResult::Moving;
         }
-        return 0.125f * std::sqrt(largestSq);
+        return fallback() && move(false) == MoveResult::Moving;
+    }
+
+    // Sample the walked Catmull-Rom curve, not the virtual end controls or
+    // their straight chords. Only smooth launches need a temporary path.
+    inline std::vector<G3D::Vector3> SampleCurve(std::span<G3D::Vector3 const> controls)
+    {
+        std::vector<G3D::Vector3> path;
+        path.push_back(controls[1]);
+        for (std::size_t i = 1; i + 2 < controls.size(); ++i)
+        {
+            auto const& start = controls[i];
+            auto const& end = controls[i + 1];
+            auto const chord = end - start;
+            auto const in = (end - controls[i - 1]) * 0.5f;
+            auto const out = (controls[i + 2] - start) * 0.5f;
+            // The derivative is a quadratic Bezier. Its three controls bound
+            // speed; their differences bound acceleration. Keep steps <= 0.5 yd
+            // and chord error <= 0.01 yd (max acceleration * dt^2 / 8).
+            auto const mid = chord * 3.0f - in - out;
+            float const speed = std::max({in.length(), mid.length(), out.length()});
+            float const accel = 2.0f * std::max((mid - in).length(), (out - mid).length());
+            int const halves = std::max(1, int(std::ceil(std::max(speed, std::sqrt(accel / 0.32f)))));
+            int const steps = 2 * halves;
+            for (int j = 1; j < steps; ++j)
+            {
+                float const t = float(j) / steps;
+                path.push_back(start + chord * t + ((in - chord) * (1 - t) + (chord - out) * t) * (t * (1 - t)));
+            }
+            path.push_back(end);
+        }
+        return path;
     }
 
     // Clip the leg to the part strictly inside a sphere (or a circle for sight).

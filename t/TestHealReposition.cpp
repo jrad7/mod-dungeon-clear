@@ -314,6 +314,40 @@ TEST(DungeonClearHealRepositionTest, DoorwayAtEitherEdgeOfNoticeRange)
     }
 }
 
+TEST(DungeonClearHealRepositionTest, RegroupRetriesWhenStockReroutesThroughAPack)
+{
+    using DcHealRoute::MoveResult;
+    Vector3 const ring[] = {{8, 0, 0}, {0, 8, 0}};
+    Vector3 const mob(4, 3, 0);
+    Vector3 destination;
+    auto probe = [&](Vector3 const& point)
+    {
+        destination = point;
+        return !DcHealRoute::EntersAggro({{0, 0, 0}, point}, mob, 2, 4, 50, clearSight);
+    };
+    auto launch = [&](bool)
+    {
+        Vector3 const bend = destination.x > 0 ? mob : Vector3(0, 3, 0);
+        bool const exposed = DcHealRoute::EntersAggro({{0, 0, 0}, bend, destination}, mob, 2, 4, 50, clearSight);
+        return exposed ? MoveResult::Unsafe : MoveResult::Moving;
+    };
+    ASSERT_TRUE(DcHealRoute::TryRegroup(ring, probe, launch, [] { return false; }));
+    EXPECT_TRUE(destination == ring[1]);
+
+    // A throttle is not an unsafe launch. Don't bypass it with another move.
+    EXPECT_FALSE(DcHealRoute::TryRegroup(ring, probe, [](bool) { return MoveResult::Yield; }, [] { return false; }));
+    EXPECT_TRUE(destination == ring[0]);
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupTriesTheShortenedApproachAfterTheLastRejection)
+{
+    using DcHealRoute::MoveResult;
+    Vector3 const ring[] = {{0, 8, 0}};
+    auto launch = [](bool sampled) { return sampled ? MoveResult::Unsafe : MoveResult::Moving; };
+    EXPECT_TRUE(DcHealRoute::TryRegroup(ring, clearSight, launch, [] { return true; }));
+    EXPECT_FALSE(DcHealRoute::TryRegroup(ring, clearSight, launch, [] { return false; }));
+}
+
 TEST(DungeonClearHealRepositionTest, RegroupSplineCanBowIntoAnIdlePack)
 {
     // The walked chord clears the mob by half a yard. The two tangents
@@ -321,10 +355,33 @@ TEST(DungeonClearHealRepositionTest, RegroupSplineCanBowIntoAnIdlePack)
     Vector3 const controls[] = {{-12, 8, 0}, {-4, 0, 0}, {4, 0, 0}, {12, 8, 0}};
     auto const chord = std::span(controls).subspan(1, 2);
     Vector3 const mob(0, -5.5f, 0);
-    float const padding = DcHealRoute::CurvePadding(controls);
+    auto const curve = DcHealRoute::SampleCurve(controls);
     EXPECT_FALSE(DcHealRoute::EntersAggro(chord, mob, 5, 4, 50, clearSight));
-    EXPECT_TRUE(DcHealRoute::EntersAggro(chord, mob, 5 + padding, 4, 50, clearSight));
-    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, {0, -6.5f, 0}, 5 + padding, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, mob, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {0, -6.5f, 0}, 5, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupOutsideActualRadiusCannotClaimEscape)
+{
+    Vector3 const controls[] = {{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {2, 4, 0}, {2, 4, 0}};
+    auto const curve = DcHealRoute::SampleCurve(controls);
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, {0, -5.1f, 0}, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {-4, 0, 0}, 5, 4, 50, clearSight));
+
+    Vector3 const wide[] = {{-1, 20.1f, 0}, {0, 20.1f, 0}, {4, 20.1f, 0}, {4, 24.1f, 0}, {4, 24.1f, 0}};
+    EXPECT_TRUE(DcHealRoute::EntersAggro(DcHealRoute::SampleCurve(wide), {0, 0, 0}, 20, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupCurveRoundsCoverWhileChordStaysHidden)
+{
+    Vector3 const controls[] = {{4.25f, 15, 0}, {0.25f, 15, 0}, {0.25f, 19, 0}, {4.25f, 19, 0}};
+    auto const chord = std::span(controls).subspan(1, 2);
+    auto const curve = DcHealRoute::SampleCurve(controls);
+    auto const aroundWall = [](Vector3 const& p) { return p.x < 0; };
+    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, {0, 0, 0}, 20, 4, 50, aroundWall));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, {0, 0, 0}, 20, 4, 50, aroundWall));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {0, 0, 0}, 20, 4, 50,
+                                          [](Vector3 const& p) { return p.x < -0.3f; }));
 }
 
 TEST(DungeonClearHealRepositionTest, GrazingContactBetweenWaypoints)
