@@ -92,6 +92,8 @@ protected:
                                 priority, lessDelay, backwards);
     }
 
+    bool UsableStandoff(Map* map, Position const& center, float maxRadius, float x, float y, float z);
+
     // Snap and check one standoff candidate. Only write the destination when
     // it is in range, safe, visible, within the optional leash and reachable.
     bool CheckStandoffPoint(Map* map, Position const& center, Position const& candidate,
@@ -787,6 +789,7 @@ private:
     // alternative is still in flight toward the same fight.
     Position _regroupAnchor;
     std::optional<uint32> _regroupSpline;
+    bool _regroupStandoff = false;
 };
 
 // Healer-only, BOTH engines. Moves the healer to a point with line of sight AND

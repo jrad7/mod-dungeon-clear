@@ -54,10 +54,9 @@ namespace DcHealRoute
 
     // Sample the walked Catmull-Rom curve, not the virtual end controls or
     // their straight chords. Only smooth launches need a temporary path.
-    inline std::vector<G3D::Vector3> SampleCurve(std::span<G3D::Vector3 const> controls)
+    inline std::vector<G3D::Vector3> SampleCurve(std::span<G3D::Vector3 const> controls, float progress = 0.0f)
     {
         std::vector<G3D::Vector3> path;
-        path.push_back(controls[1]);
         for (std::size_t i = 1; i + 2 < controls.size(); ++i)
         {
             auto const& start = controls[i];
@@ -73,14 +72,32 @@ namespace DcHealRoute
             float const accel = 2.0f * std::max((mid - in).length(), (out - mid).length());
             int const halves = std::max(1, int(std::ceil(std::max(speed, std::sqrt(accel / 0.32f)))));
             int const steps = 2 * halves;
-            for (int j = 1; j < steps; ++j)
+            // The first leg may already be partly walked. Keep its original
+            // controls: moving the first control would change the curve.
+            float const begin = i == 1 ? progress : 0.0f;
+            for (int j = i == 1 ? 0 : 1; j < steps; ++j)
             {
-                float const t = float(j) / steps;
+                float const t = begin + (1.0f - begin) * (float(j) / steps);
                 path.push_back(start + chord * t + ((in - chord) * (1 - t) + (chord - out) * t) * (t * (1 - t)));
             }
             path.push_back(end);
         }
         return path;
+    }
+
+    // Recheck the actual destination and only the unwalked part of a move.
+    // On linear paths substitute the current origin without copying the path.
+    template <typename Usable, typename Safe>
+    bool CheckRemaining(std::span<G3D::Vector3 const> controls, std::size_t first, std::size_t last,
+                        float progress, bool smooth, Usable usable, Safe&& safe)
+    {
+        if (!usable(controls[last]))
+            return false;
+        if (smooth)
+            return safe(SampleCurve(controls.subspan(first - 1, last - first + 3), progress), nullptr);
+        auto const path = controls.subspan(first, last - first + 1);
+        auto const origin = path[0].lerp(path[1], progress);
+        return safe(path, &origin);
     }
 
     // Clip the leg to the part strictly inside a sphere (or a circle for sight).
@@ -106,7 +123,7 @@ namespace DcHealRoute
     // straight chord to it. Only spend LOS rays on the exposed part of a leg.
     template <typename Visible, typename Path = std::vector<G3D::Vector3>>
     bool EntersAggro(Path const& path, G3D::Vector3 const& mob,
-                     float radius, float zLimit, float sight, Visible visible)
+                     float radius, float zLimit, float sight, Visible visible, G3D::Vector3 const* origin = nullptr)
     {
         if (radius <= 0.0f || sight <= 0.0f)
             return false;
@@ -115,10 +132,13 @@ namespace DcHealRoute
             return std::abs(v.z) <= zLimit && v.squaredLength() < radius * radius &&
                    v.x * v.x + v.y * v.y < sight * sight;
         };
-        bool leaving = !path.empty() && inside(path.front() - mob) && visible(path.front());
+        if (path.size() < 2)
+            return false;
+        auto const& start = origin ? *origin : path.front();
+        bool leaving = inside(start - mob) && visible(start);
         for (std::size_t i = 1; i < path.size(); ++i)
         {
-            auto const& a = path[i - 1];
+            auto const& a = i == 1 ? start : path[i - 1];
             auto const delta = path[i] - a;
             auto const offset = a - mob;
             float lo = 0.0f, hi = 1.0f;

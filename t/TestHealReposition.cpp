@@ -348,6 +348,42 @@ TEST(DungeonClearHealRepositionTest, RegroupTriesTheShortenedApproachAfterTheLas
     EXPECT_FALSE(DcHealRoute::TryRegroup(ring, clearSight, launch, [] { return false; }));
 }
 
+TEST(DungeonClearHealRepositionTest, RecheckRegroupAfterPatrolOrDestinationChange)
+{
+    Vector3 const points[] = {{-10, 0, 0}, {0, 0, 0}, {10, 0, 0}, {10, 8, 0}};
+    Vector3 patrol(8, 6, 0);
+    bool hot = false, sight = true;
+    auto usable = [&](Vector3 const& end) { return !hot && sight && end.y == 8; };
+    auto safe = [&](std::span<Vector3 const> path, Vector3 const* origin)
+    {
+        return !DcHealRoute::EntersAggro(path, patrol, 1, 4, 50, clearSight, origin);
+    };
+    auto remaining = [&]() { return DcHealRoute::CheckRemaining(points, 1, 3, 0.5f, false, usable, safe); };
+    ASSERT_TRUE(DcHealRoute::CheckRemaining(points, 0, 3, 0, false, usable, safe));
+    patrol = {8, 0, 0};  // crossed the current leg, ahead of the healer
+    EXPECT_FALSE(remaining());
+    patrol = {10, 4, 0}; // or a later leg
+    EXPECT_FALSE(remaining());
+    patrol = {2, 0, 0};  // already behind the healer, not a reason to stop
+    EXPECT_TRUE(remaining());
+    hot = true;
+    EXPECT_FALSE(remaining());
+    hot = false;
+    sight = false;
+    EXPECT_FALSE(remaining());
+}
+
+TEST(DungeonClearHealRepositionTest, RecheckOnlyTheUnwalkedCurve)
+{
+    Vector3 const controls[] = {{-12, 8, 0}, {-4, 0, 0}, {4, 0, 0}, {12, 8, 0}};
+    auto safe = [](std::span<Vector3 const> path, Vector3 const* origin)
+    {
+        return !DcHealRoute::EntersAggro(path, {0, -1, 0}, 0.5f, 4, 50, clearSight, origin);
+    };
+    EXPECT_FALSE(DcHealRoute::CheckRemaining(controls, 1, 2, 0.25f, true, clearSight, safe));
+    EXPECT_TRUE(DcHealRoute::CheckRemaining(controls, 1, 2, 0.75f, true, clearSight, safe));
+}
+
 TEST(DungeonClearHealRepositionTest, RegroupSplineCanBowIntoAnIdlePack)
 {
     // The walked chord clears the mob by half a yard. The two tangents

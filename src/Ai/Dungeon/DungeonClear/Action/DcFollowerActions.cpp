@@ -1562,7 +1562,7 @@ namespace
         float scanned = 0.0f;
         std::vector<Creature*> idle;
 
-        bool operator()(std::span<G3D::Vector3 const> path)
+        bool operator()(std::span<G3D::Vector3 const> path, G3D::Vector3 const* origin = nullptr)
         {
             if (!healer->GetMap()->IsNonRaidDungeon())
                 return true;
@@ -1570,7 +1570,7 @@ namespace
                 return false;
 
             float extent = ringExtent;
-            for (auto const& p : path)
+            for (auto const& p : path.subspan(origin ? 1 : 0))
                 extent = std::max(extent, healer->GetExactDist2d(p.x, p.y));
             if (extent > scanned)
             {
@@ -1600,7 +1600,8 @@ namespace
                     return c->IsWithinLOS(p.x, p.y, p.z + healer->GetCollisionHeight() - c->GetCollisionHeight());
                 };
                 if (DcHealRoute::EntersAggro(path, {c->GetPositionX(), c->GetPositionY(), c->GetPositionZ()},
-                                             radius, zLimit, c->GetSightRange(healer) + healer->GetObjectSize(), visible))
+                                             radius, zLimit, c->GetSightRange(healer) + healer->GetObjectSize(),
+                                             visible, origin))
                     return false;
             }
             return true;
@@ -1641,25 +1642,56 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
         bot->GetExactDist2d(tank) <= DcSettings::GetFloat(bot, "CombatRegroupDistance");
     HealRouteCheck route{bot, 0.0f, 0.0f, {}};
 
-    // A safe alternative may not be the first point on the ring. Don't
-    // interrupt it to try an earlier rejected point on every latched tick.
+    float const maxRadius = isMelee ? 0.0f : botAI->GetRange(isHealer ? "heal" : "spell");
+    if (preposition)
+        route.ringExtent = bot->GetExactDist2d(tank) + maxRadius;
+
+    auto safeMove = [&](bool standoff)
+    {
+        auto const& move = *bot->movespline;
+        auto const& spline = move._Spline();
+        int const first = move._currentSplineIdx();
+        int const duration = spline.length(first, first + 1);
+        float const progress = duration > 0 ? float(move.timePassed() - spline.length(first)) / duration : 0.0f;
+        auto usable = [&](G3D::Vector3 const& end)
+        {
+            // The shortened approach may still need to round a corner.
+            return standoff ? UsableStandoff(map, anchorPos, maxRadius, end.x, end.y, end.z)
+                             : !DcHazard::PointIsHot(bot, end.x, end.y, end.z);
+        };
+        return DcHealRoute::CheckRemaining(spline.getPoints(), first, spline.last(), progress,
+                                            spline.mode() == Movement::SplineBase::ModeCatmullrom, usable, route);
+    };
+    auto cancelMove = [&]()
+    {
+        bot->StopMoving();
+        bot->GetMotionMaster()->Clear(false);
+        DcMovement::ReleaseMoveLock(bot);
+        _lastDestValid = false;
+        _regroupSpline.reset();
+    };
+
+    // Keep a safe alternative instead of trying the rejected point again.
+    // A patrol, new hazard or loss of sight can invalidate it between ticks.
     if (preposition && _regroupSpline == bot->movespline->GetId() && !bot->movespline->Finalized() &&
-        _regroupAnchor.GetExactDist(&anchorPos) < 3.0f)
-        return true;
-    _regroupSpline.reset();
+        bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE)
+    {
+        if (!safeMove(_regroupStandoff))
+            cancelMove();
+        else if (_regroupAnchor.GetExactDist(&anchorPos) < 3.0f)
+            return true;
+    }
+    else
+        _regroupSpline.reset();
 
     // Healers park in the same band as heal reposition. Ranged DPS stay
     // just inside spell range. Melee go straight to the fallback.
     float x = 0.0f, y = 0.0f, z = 0.0f;
-    float maxRadius = 0.0f;
     std::vector<Position> ring;
     if (!isMelee)
     {
-        maxRadius = botAI->GetRange(isHealer ? "heal" : "spell");
         float const radius = isHealer ? std::max(5.0f, maxRadius * 0.6f) : maxRadius * 0.8f;
         ring = DungeonClearMath::StandoffCandidates(anchorPos, bot->GetPosition(), radius, 7);
-        if (preposition)
-            route.ringExtent = bot->GetExactDist2d(tank) + maxRadius;
     }
     auto probe = [&](Position const& candidate)
     {
@@ -1726,20 +1758,12 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
         if (preposition && bot->movespline->GetId() != previousMove && !bot->movespline->Finalized() &&
             bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE)
         {
-            auto const& spline = bot->movespline->_Spline();
-            std::span<G3D::Vector3 const> const controls(spline.getPoints());
-            auto const path = controls.subspan(spline.first(), spline.last() - spline.first() + 1);
-            bool const safe = spline.mode() == Movement::SplineBase::ModeCatmullrom
-                ? route(DcHealRoute::SampleCurve(controls.subspan(spline.first() - 1, path.size() + 2)))
-                : route(path);
-            if (!safe)
+            if (!safeMove(sampled))
             {
-                bot->StopMoving();
-                bot->GetMotionMaster()->Clear(false);
-                DcMovement::ReleaseMoveLock(bot);
-                _lastDestValid = false;
+                cancelMove();
                 return MoveResult::Unsafe;
             }
+            _regroupStandoff = sampled;
             _regroupAnchor = anchorPos;
             _regroupSpline = bot->movespline->GetId();
         }

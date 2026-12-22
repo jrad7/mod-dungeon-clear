@@ -850,6 +850,18 @@ bool DcMovementAction::DcMoveTo(uint32 mapId, float x, float y, float z, bool id
     return moved;
 }
 
+bool DcMovementAction::UsableStandoff(Map* map, Position const& center, float maxRadius,
+                                        float x, float y, float z)
+{
+    if (center.GetExactDist2d(x, y) > maxRadius || DcHazard::PointIsHot(bot, x, y, z))
+        return false;
+
+    constexpr float kEyeBump = 2.0f;
+    return map->isInLineOfSight(x, y, z + kEyeBump, center.GetPositionX(), center.GetPositionY(),
+                                center.GetPositionZ() + kEyeBump, bot->GetPhaseMask(),
+                                LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::Nothing);
+}
+
 bool DcMovementAction::CheckStandoffPoint(Map* map, Position const& center, Position const& candidate,
                                           float maxRadius, float& x, float& y, float& z,
                                           Position const* leashCenter, float leashRadius,
@@ -858,37 +870,15 @@ bool DcMovementAction::CheckStandoffPoint(Map* map, Position const& center, Posi
     if (!map)
         return false;
 
-    float const cx = center.GetPositionX();
-    float const cy = center.GetPositionY();
-    float const cz = center.GetPositionZ();
-
     NavmeshSnap::Result const snap =
-        NavmeshSnap::Snap(map, candidate.GetPositionX(), candidate.GetPositionY(), cz, 8.0f);
-    if (!snap.ok)
-        return false;
-
-    float const sdx = snap.x - cx;
-    float const sdy = snap.y - cy;
-    if (std::sqrt(sdx * sdx + sdy * sdy) > maxRadius)
-        return false;
-
-    // Never a standoff in a persistent hazard: a regroup or heal reposition
-    // is somewhere the bot will STAND, which is exactly what PointIsHot is
-    // for (the BRD Iron Hall's statues, where this used to park healers).
-    if (DcHazard::PointIsHot(bot, snap.x, snap.y, snap.z))
+        NavmeshSnap::Snap(map, candidate.GetPositionX(), candidate.GetPositionY(), center.GetPositionZ(), 8.0f);
+    if (!snap.ok || !UsableStandoff(map, center, maxRadius, snap.x, snap.y, snap.z))
         return false;
 
     if (leashCenter &&
         !HealLeashRegistry::WithinLeash(leashCenter->GetPositionX(),
                                         leashCenter->GetPositionY(), leashRadius,
                                         snap.x, snap.y))
-        return false;
-
-    constexpr float kEyeBump = 2.0f;
-    if (!map->isInLineOfSight(snap.x, snap.y, snap.z + kEyeBump, cx, cy,
-                              cz + kEyeBump, bot->GetPhaseMask(),
-                              LINEOFSIGHT_CHECK_VMAP,
-                              VMAP::ModelIgnoreFlags::Nothing))
         return false;
 
     PathGenerator gen(bot);
