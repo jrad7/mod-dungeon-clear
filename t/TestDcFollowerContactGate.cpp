@@ -99,19 +99,14 @@ TEST(DcFollowerContactGate, OnlyIdleAggressiveAttackableCreaturesCanBlockLoot)
     }
 }
 
-TEST(DcFollowerContactGate, PendingCorpseHoldDoesNotApplyToAnExplicitChestApproach)
+TEST(DcFollowerContactGate, TargetPredicateIncludesCreatureAndVehicleCorpsesButNotChests)
 {
-    Episode gate;
-    Pack const pack{1, 2, 3};
-    ObjectGuid const corpse{HighGuid::Unit, 641, 1u};
+    ObjectGuid const creature{HighGuid::Unit, 641, 1u};
+    ObjectGuid const vehicle{HighGuid::Vehicle, 32627, 1u};
     ObjectGuid const chest{HighGuid::GameObject, 2843, 1u};
-    ASSERT_EQ(gate.EvaluateExposure(pack, 1000, false), Decision::Hold);
-    auto deferred = [&](ObjectGuid const& target)
-    {
-        return GuardsLootTarget(target) && gate.RetryDeferred(pack, 1001, false);
-    };
-    EXPECT_FALSE(deferred(chest));
-    EXPECT_TRUE(deferred(corpse));
+    EXPECT_TRUE(GuardsLootTarget(creature));
+    EXPECT_TRUE(GuardsLootTarget(vehicle));
+    EXPECT_FALSE(GuardsLootTarget(chest));
 }
 
 TEST(DcFollowerContactGate, CorpseSkipExpiresOnTimeAcrossClockRollover)

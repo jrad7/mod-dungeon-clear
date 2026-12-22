@@ -26,8 +26,8 @@ namespace DcFollowerContactGate
     inline bool GuardsLootTarget(ObjectGuid const& target)
     {
         // Playerbots also uses "move to loot" for explicit chest requests.
-        // Guard only creature corpses, not that game-object command path.
-        return target.IsCreature();
+        // Guard creature and vehicle corpses, not that game-object command path.
+        return target.IsCreatureOrVehicle();
     }
 
     struct NoticeState
