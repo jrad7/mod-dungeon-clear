@@ -462,6 +462,7 @@ void DungeonClearStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // "dungeon clear pull keyword" listens for the chat phrase "dungeon clear pull".
     triggers.push_back(new TriggerNode("dc pull",                  { NextAction("dc pull", chatRel) }));
     triggers.push_back(new TriggerNode("dungeon clear pull keyword", { NextAction("dc pull", chatRel) }));
+    triggers.push_back(new TriggerNode("dc fast",                  { NextAction("dc fast", chatRel) }));
     triggers.push_back(new TriggerNode("dc status",         { NextAction("dc status", chatRel) }));
     triggers.push_back(new TriggerNode("dc bosses",         { NextAction("dc bosses", chatRel) }));
     triggers.push_back(new TriggerNode("dc wing",           { NextAction("dc wing",   chatRel) }));

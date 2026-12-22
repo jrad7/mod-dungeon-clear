@@ -73,6 +73,7 @@ public:
         creators["dc pause"] = &DungeonClearTriggerContext::dc_pause;
         creators["dungeon clear pause"] = &DungeonClearTriggerContext::dungeon_clear_pause;
         creators["dc pull"] = &DungeonClearTriggerContext::dc_pull;
+        creators["dc fast"] = &DungeonClearTriggerContext::dc_fast;
         creators["dungeon clear pull keyword"] = &DungeonClearTriggerContext::dungeon_clear_pull_keyword;
     }
 
@@ -133,6 +134,7 @@ private:
     static Trigger* dc_pause(PlayerbotAI* ai) { return new ChatCommandTrigger(ai, "dc pause"); }
     static Trigger* dungeon_clear_pause(PlayerbotAI* ai) { return new ChatCommandTrigger(ai, "dungeon clear pause"); }
     static Trigger* dc_pull(PlayerbotAI* ai) { return new ChatCommandTrigger(ai, "dc pull"); }
+    static Trigger* dc_fast(PlayerbotAI* ai) { return new ChatCommandTrigger(ai, "dc fast"); }
     static Trigger* dungeon_clear_pull_keyword(PlayerbotAI* ai) { return new ChatCommandTrigger(ai, "dungeon clear pull"); }
 };
 

@@ -65,6 +65,15 @@ public:
     bool Execute(Event event) override;
 };
 
+// `dc fast [on|off]`: per-run fast mode for a group that out-gears the dungeon
+// (preset in Util/DcFastModeDecision.h). Leader-owned; ends with the run.
+class DcFastAction : public Action
+{
+public:
+    DcFastAction(PlayerbotAI* botAI) : Action(botAI, "dc fast") {}
+    bool Execute(Event event) override;
+};
+
 class DcStatusAction : public Action
 {
 public:

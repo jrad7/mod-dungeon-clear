@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Chat.h"
 #include "Creature.h"
 #include "Group.h"
 #include "Map.h"
@@ -26,6 +27,8 @@
 #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFastMode.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFastModeDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
@@ -189,6 +192,21 @@ namespace
                 Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         else
             ResetPullTransient(context);
+    }
+
+    // Ends `dc fast`: resets the overrides it set and puts the previous pull
+    // setting back, unless the player changed it with `dc pull` meanwhile.
+    // Returns whether the pull setting was restored.
+    bool EndFastMode(Player* bot, AiObjectContext* context)
+    {
+        std::optional<uint32> const previous = DcFastMode::Release(DcRun::Of(context));
+        if (previous &&
+            context->GetValue<uint32>(DcKey::PullSetting)->Get() == DcFastModeDecision::kPullSetting)
+        {
+            ApplyPullSetting(bot, context, *previous);
+            return true;
+        }
+        return false;
     }
 
     // Shared resume path. Rebuilds the transient navigation cache so Advance
@@ -541,6 +559,7 @@ bool DcSkipAction::Execute(Event event)
     else
     {
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tSkipped " + current->name + ". No bosses left \xe2\x80\x94 disabling.");
+        EndFastMode(bot, context);
         DcRun::Of(context).enabled = false;
         DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
     }
@@ -1428,3 +1447,57 @@ bool DcPullAction::Execute(Event event)
     return true;
 }
 
+bool DcFastAction::Execute(Event event)
+{
+    if (!IsAuthorized(bot, event))
+    {
+        DcRefuse(botAI, bot, "Not authorized to toggle fast mode");
+        return false;
+    }
+
+    // Pull behavior and the override store belong to the leader; followers stay quiet.
+    if (!DcLeaderSignal::IsDungeonClearLeader(bot))
+        return true;
+
+    DcRunState& run = DcRun::Of(context);
+    if (!run.enabled)
+    {
+        DcRefuse(botAI, bot, "Dungeon clear is not enabled.");
+        return false;
+    }
+
+    DcFastModeDecision::Request const request =
+        DcFastModeDecision::ParseRequest(event.getParam());
+    if (request == DcFastModeDecision::Request::Invalid)
+    {
+        DcRefuse(botAI, bot, "Usage: dc fast [on|off]");
+        return false;
+    }
+
+    bool const wasOn = DcFastMode::IsOn(run);
+    bool const wantOn = DcFastModeDecision::WantOn(request, wasOn);
+    if (wantOn != wasOn)
+    {
+        bool restored = false;
+        if (wantOn)
+        {
+            DcFastMode::Engage(bot, run, AI_VALUE(uint32, DcKey::PullSetting));
+            ApplyPullSetting(bot, context, DcFastModeDecision::kPullSetting);
+        }
+        else
+            restored = EndFastMode(bot, context);
+        LOG_INFO("playerbots.dungeonclear", "[DC:{}] fast mode {} (pull mode {})", bot->GetName(),
+                 wantOn ? "on" : "off",
+                 wantOn ? "Leeroy" : (restored ? "restored" : "kept (changed by dc pull)"));
+    }
+
+    std::string const text = std::string("Fast mode ") + (wantOn ? "on" : "off") +
+                             (wantOn == wasOn ? " (already)." : ".");
+    DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + text);
+    // The addon is optional, so the commanding player also gets a system message.
+    Player* owner = event.getOwner();
+    if (owner && owner->GetSession())
+        ChatHandler(owner->GetSession()).SendSysMessage("Dungeon clear: " + text);
+    botAI->DoSpecificAction("dc status", event, true);
+    return true;
+}
