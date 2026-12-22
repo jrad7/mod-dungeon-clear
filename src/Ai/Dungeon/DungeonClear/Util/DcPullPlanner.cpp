@@ -611,7 +611,7 @@ namespace
             Creature* const c = ObjectAccessor::GetCreature(*tank, sphere.guid);
             return c && c->HasReactState(REACT_AGGRESSIVE) && !c->IsMoveInLineOfSightDisabled() &&
                    !c->IsNeutralToAll() && !c->IsImmuneToPC() &&
-                   DcEngageGeometry::VisibleAggroOnLeg(a, b, sphere, CREATURE_Z_ATTACK_RANGE,
+                   DcEngageGeometry::VisibleAggroOnLeg(a, b, sphere,
                        [c](auto const& p) { return c->IsWithinLOS(p.x, p.y, p.z); });
         });
     }
@@ -636,10 +636,8 @@ namespace
         // This is a crossing, not a target (or tank) already standing in reach.
         std::erase_if(spheres, [&](auto const& s)
         {
-            return DcEngageGeometry::BystanderCoversPoint(s, destination,
-                                                        CREATURE_Z_ATTACK_RANGE) ||
-                   DcEngageGeometry::BystanderCoversPoint(s, tank->GetPosition(),
-                                                        CREATURE_Z_ATTACK_RANGE);
+            return DcEngageGeometry::BystanderCoversPoint(s, destination) ||
+                   DcEngageGeometry::BystanderCoversPoint(s, tank->GetPosition());
         });
         int const i = FirstSeenBystander(tank, path.GetPath(), spheres);
         return i < 0 ? ObjectGuid::Empty : spheres[static_cast<size_t>(i)].guid;

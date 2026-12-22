@@ -90,14 +90,15 @@ namespace DcPullDecision
 
     // An overlap plan can never choose a body tag. A temporarily unusable
     // opener is a wait, not a reason to switch to a walk-in immediately.
+    enum class OverlapTagTarget : std::uint8_t { Missing, Same, Replaced };
     enum class OverlapTagStep : std::uint8_t { Hold, Cast, Handoff };
 
-    constexpr OverlapTagStep DecideOverlapTag(bool sameTarget, bool expired, bool tagged,
-                                               bool openerInReach, bool safeReturn)
+    constexpr OverlapTagStep DecideOverlapTag(OverlapTagTarget target, bool expired, bool tagged,
+                                               bool giveUp, bool openerInReach, bool safeReturn)
     {
-        if (!sameTarget || expired)
+        if (target == OverlapTagTarget::Replaced || expired || giveUp)
             return OverlapTagStep::Handoff;
-        if (tagged || !openerInReach)
+        if (target == OverlapTagTarget::Missing || tagged || !openerInReach)
             return OverlapTagStep::Hold;
         return safeReturn ? OverlapTagStep::Cast : OverlapTagStep::Handoff;
     }

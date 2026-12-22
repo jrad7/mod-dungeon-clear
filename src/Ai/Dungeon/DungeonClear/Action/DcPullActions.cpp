@@ -1263,6 +1263,72 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Tag the pack. The moment combat starts the non-combat trigger stops
             // firing and DungeonClearPullManeuverAction drags it back to camp.
             Unit* trash = next.has_value() ? DcTargeting::GetPullTarget(botAI) : nullptr;
+            if (pull.overlapCamp)
+            {
+                using DcPullDecision::OverlapTagStep;
+                using DcPullDecision::OverlapTagTarget;
+                using DungeonClearMath::ChaseVerdict;
+                auto const target = !trash ? OverlapTagTarget::Missing :
+                    trash->GetGUID() == pull.decisionTarget ? OverlapTagTarget::Same :
+                    OverlapTagTarget::Replaced;
+                bool const expired = pull.PhaseElapsedMs(now) > DC_PULL_LEG_TIMEOUT_MS;
+                bool const tagged = trash && pull.tagTarget == trash->GetGUID();
+                bool const checkTag = target == OverlapTagTarget::Same && !expired && !tagged;
+                if (checkTag)
+                {
+                    ScriptedPullStage const* stage = PatrolGateStage(bot, pull, trash);
+                    if (stage && HoldForPatrolGate(*stage, trash))
+                    {
+                        pull.overlapReturnCheckedMs.reset();
+                        return true;
+                    }
+                }
+                auto const chase = checkTag ? DcEngageGeometry::ChaseLeash(bot, context, trash)
+                                            : ChaseVerdict::Follow;
+                std::optional<ResolvedPullSpell> opener;
+                float distance = 0.0f;
+                if (checkTag && chase == ChaseVerdict::Follow)
+                {
+                    opener = ResolvePullSpell(botAI, bot);
+                    distance = bot->GetExactDist(trash);
+                }
+                bool const inReach = opener && distance >= opener->minRange &&
+                                     distance <= opener->maxRange && bot->IsWithinLOSInMap(trash);
+                bool safeReturn = false;
+                if (!inReach)
+                    pull.overlapReturnCheckedMs.reset();
+                else if (!trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT))
+                {
+                    if (pull.overlapReturnCheckedMs &&
+                        now - *pull.overlapReturnCheckedMs < DC_OVERLAP_RETURN_RECHECK_MS)
+                        safeReturn = true;
+                    else if (DcPullPlanner::OverlapReturnPathSafe(bot, trash, camp))
+                    {
+                        safeReturn = true;
+                        pull.overlapReturnCheckedMs = now;
+                    }
+                }
+                auto const step = DcPullDecision::DecideOverlapTag(
+                    target, expired, tagged, chase == ChaseVerdict::GiveUp, inReach, safeReturn);
+                if (step == OverlapTagStep::Handoff)
+                    return DcHandoffOverlapPull(bot, context, pull,
+                        trash ? trash->GetGUID() : pull.decisionTarget, now,
+                        target == OverlapTagTarget::Replaced ? "target changed" :
+                        expired ? "tag timed out" :
+                        chase == ChaseVerdict::GiveUp ? "target stayed beyond chase leash" :
+                        "return no longer safe");
+                if (step == OverlapTagStep::Cast &&
+                    DcCastPullTag(botAI, bot, trash, pull, *opener, distance))
+                    return true;
+
+                // A brief target loss, chase hold or failed cast doesn't restart
+                // the tag leg. Stay on the same clock and never body tag.
+                DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+                DcMovement::ClearMovementWait(bot);
+                if (trash)
+                    DcFaceIfNeeded(bot, trash);
+                return true;
+            }
             if (!trash)
             {
                 // Pack died / despawned before we tagged it — nothing to pull.
@@ -1296,50 +1362,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Tag-leg budget: the camp-to-target span, so a pull-back's long haul
             // out to the boss gets a proportionate watchdog (see DcPullLegTimeoutMs).
             // The wait for a gate boss does not count against it.
-            bool const tagTimedOut =
-                pull.PhaseElapsedMs(now) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash));
-            if (pull.overlapCamp)
-            {
-                bool const sameTarget = trash->GetGUID() == pull.decisionTarget;
-                bool const tagged = pull.tagTarget == trash->GetGUID();
-                std::optional<ResolvedPullSpell> opener;
-                float const distance = bot->GetExactDist(trash);
-                if (sameTarget && !tagTimedOut && !tagged)
-                    opener = ResolvePullSpell(botAI, bot);
-                bool const inReach = opener && distance >= opener->minRange &&
-                                     distance <= opener->maxRange && bot->IsWithinLOSInMap(trash);
-                bool safeReturn = false;
-                if (!inReach)
-                    pull.overlapReturnCheckedMs.reset();
-                else if (!trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT))
-                {
-                    if (pull.overlapReturnCheckedMs &&
-                        now - *pull.overlapReturnCheckedMs < DC_OVERLAP_RETURN_RECHECK_MS)
-                        safeReturn = true;
-                    else if (DcPullPlanner::OverlapReturnPathSafe(bot, trash, camp))
-                    {
-                        safeReturn = true;
-                        pull.overlapReturnCheckedMs = now;
-                    }
-                }
-                using DcPullDecision::OverlapTagStep;
-                auto const step = DcPullDecision::DecideOverlapTag(
-                    sameTarget, tagTimedOut, tagged, inReach, safeReturn);
-                if (step == OverlapTagStep::Handoff)
-                    return abortOverlapTag(trash, !sameTarget ? "target changed" :
-                        tagTimedOut ? "tag timed out" : "return no longer safe");
-                if (step == OverlapTagStep::Cast &&
-                    DcCastPullTag(botAI, bot, trash, pull, *opener, distance))
-                    return true;
-
-                // No body tag inside this maneuver: a failed cast or temporary
-                // loss of range/LOS waits at the ranged stand, on the same clock.
-                DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
-                DcMovement::ClearMovementWait(bot);
-                DcFaceIfNeeded(bot, trash);
-                return true;
-            }
-            if (tagTimedOut)
+            if (pull.PhaseElapsedMs(now) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
             {
                 // Stalled without aggro (e.g. the tag resisted and we never closed).
                 // Hand this pack to the normal walk-in engage so the run never hangs —

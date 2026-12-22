@@ -14,6 +14,8 @@
 #include "DcCampHolds.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
+#include <limits>
 
 using DcPullDecision::DecidePull;
 using DcPullDecision::PullObservation;
@@ -347,25 +349,64 @@ TEST(DcOverlapPull, PromotedPullWaitsForItsRangedTagThenHandsOffOnTimeout)
 {
     using DcPullDecision::DecideOverlapTag;
     using DcPullDecision::OverlapTagStep;
+    using DcPullDecision::OverlapTagTarget;
+    using enum OverlapTagTarget;
     PullObservation o = Base();
     o.overlapReturnReady = true;
     ASSERT_EQ(DecidePull(o), PullVerdict::OverlapRanged);
 
-    EXPECT_EQ(DecideOverlapTag(true, false, false, false, false), OverlapTagStep::Hold);
-    EXPECT_EQ(DecideOverlapTag(true, false, false, true, true), OverlapTagStep::Cast);
-    EXPECT_EQ(DecideOverlapTag(true, false, true, false, false), OverlapTagStep::Hold);
-    EXPECT_EQ(DecideOverlapTag(true, false, false, true, false), OverlapTagStep::Handoff);
-    EXPECT_EQ(DecideOverlapTag(true, true, false, false, false), OverlapTagStep::Handoff);
-    EXPECT_EQ(DecideOverlapTag(false, false, false, true, true), OverlapTagStep::Handoff);
+    EXPECT_EQ(DecideOverlapTag(Same, false, false, false, false, false), OverlapTagStep::Hold);
+    EXPECT_EQ(DecideOverlapTag(Same, false, false, false, true, true), OverlapTagStep::Cast);
+    EXPECT_EQ(DecideOverlapTag(Same, false, true, false, false, false), OverlapTagStep::Hold);
+    EXPECT_EQ(DecideOverlapTag(Same, false, false, false, true, false), OverlapTagStep::Handoff);
+    EXPECT_EQ(DecideOverlapTag(Replaced, false, false, false, true, true), OverlapTagStep::Handoff);
+}
+
+TEST(DcOverlapPull, ReacquiringTheSameTargetDoesNotRenewTheTagBudget)
+{
+    using namespace DcPullDecision;
+    using enum OverlapTagTarget;
+    DcPullContext pull;
+    pull.Transition(DcPullPhase::Advancing, 1000);
+    auto const stepAt = [&](OverlapTagTarget t, uint32 now)
+    {
+        return DecideOverlapTag(t, pull.PhaseElapsedMs(now) > 10000,
+                                false, false, t == Same, true);
+    };
+    EXPECT_EQ(stepAt(Missing, 10999), OverlapTagStep::Hold);
+    EXPECT_EQ(stepAt(Same, 11000), OverlapTagStep::Cast);
+    EXPECT_EQ(stepAt(Same, 11001), OverlapTagStep::Handoff);
+    EXPECT_EQ(stepAt(Missing, 11001), OverlapTagStep::Handoff);
+}
+
+TEST(DcOverlapPull, SameTargetInsideAnotherPackWaitsThenHandsOff)
+{
+    using namespace DcPullDecision;
+    using DungeonClearMath::ChaseVerdict;
+    uint32 holdSince = 0;
+    auto const stepAt = [&](uint32 now, bool inOtherPack)
+    {
+        // Target moved sideways/closer, still in opener range. The hot
+        // destination alone makes the stock leash hold.
+        auto const chase = DungeonClearMath::DecideChase(
+            12.0f, 28.0f, 24.0f, inOtherPack, 8.0f, now, 3000, holdSince);
+        return DecideOverlapTag(OverlapTagTarget::Same, false, false,
+                                chase == ChaseVerdict::GiveUp, chase == ChaseVerdict::Follow, true);
+    };
+    EXPECT_EQ(stepAt(1000, true), OverlapTagStep::Hold);
+    EXPECT_EQ(stepAt(2000, false), OverlapTagStep::Cast);
+    EXPECT_EQ(stepAt(3000, true), OverlapTagStep::Hold);
+    EXPECT_EQ(stepAt(6000, true), OverlapTagStep::Handoff);
 }
 
 TEST(DcOverlapPull, ReturnChecksSightBeyondTheClosestPoint)
 {
     DcEngageGeometry::AvoidSphere sphere;
     sphere.r = 6.0f;
+    sphere.maxAggroHeight = 3.0f;
     auto const exposed = [](auto const& a, auto const& b, auto const& s)
     {
-        return DcEngageGeometry::VisibleAggroOnLeg(a, b, s, 3.0f,
+        return DcEngageGeometry::VisibleAggroOnLeg(a, b, s,
             [](auto const& point) { return point.x > 4.5f; });
     };
     std::vector<G3D::Vector3> const path{{-10, 0, 0}, {10, 0, 0}};
@@ -379,19 +420,40 @@ TEST(DcOverlapPull, ReturnAppliesTheVerticalBandAcrossTheLeg)
 {
     DcEngageGeometry::AvoidSphere sphere;
     sphere.r = 8.0f;
+    sphere.maxAggroHeight = 6.0f; // 3 yd plus both 1.5 yd reaches
     auto const sees = [](auto const&) { return true; };
-    // At the horizontally closest point (x=0) the ramp is 4yd above aggro.
-    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 9}, {10, 0, -1},
-                                                   sphere, 3.0f, sees));
-    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 4}, {10, 0, 4},
-                                                    sphere, 3.0f, sees));
-    // A sloped leg crosses in XY but never enters the vertical attack band.
-    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 20}, {10, 0, 10},
-                                                    sphere, 3.0f, sees));
-    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 0}, {0, 0, 0},
-                                                   sphere, 3.0f, sees));
-    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 4}, {0, 0, 4},
-                                                    sphere, 3.0f, sees));
+    // A return at +4 yd is not safe just because it exceeds the raw 3 yd gate.
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 4}, {10, 0, 4}, sphere, sees));
+    // The ramp first enters the vertical band after its closest XY point.
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 13}, {10, 0, 3}, sphere, sees));
+    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 20}, {10, 0, 10}, sphere, sees));
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 4}, {0, 0, 4}, sphere, sees));
+    EXPECT_FALSE(DcEngageGeometry::VisibleAggroOnLeg({0, 0, 7}, {0, 0, 7}, sphere, sees));
+    sphere.maxAggroHeight = std::numeric_limits<float>::infinity(); // flyer
+    EXPECT_TRUE(DcEngageGeometry::VisibleAggroOnLeg({-10, 0, 20}, {10, 0, 10}, sphere, sees));
+}
+
+TEST(DcOverlapPull, ElevatedAggroCandidateSurvivesCollectionAndExposesTheReturn)
+{
+    DcEngageGeometry::AvoidSphere sphere;
+    sphere.r = 20.0f;
+    sphere.y = 17.0f;
+    auto const sees = [](auto const&) { return true; };
+    auto const check = [&](float z, bool flies)
+    {
+        // Same candidate selection and per-leg checks as runtime. A +7 yd
+        // candidate is beyond the old storey band, but not Core's 3+2+1.5+1.5.
+        auto const height = DcEngageGeometry::PathAggroHeight(z, 0.0f, 0.0f, flies,
+                                                             2.0f, 1.5f, 1.5f);
+        if (!height)
+            return false;
+        sphere.z = z;
+        sphere.maxAggroHeight = *height;
+        return DcEngageGeometry::VisibleAggroOnLeg({-20, 0, 0}, {20, 0, 0}, sphere, sees);
+    };
+    EXPECT_TRUE(check(7.0f, false));
+    EXPECT_FALSE(check(9.0f, false));
+    EXPECT_TRUE(check(9.0f, true));
 }
 
 TEST(DcOverlapPull, CoveredStandIsDistinctFromACrossing)
@@ -399,10 +461,11 @@ TEST(DcOverlapPull, CoveredStandIsDistinctFromACrossing)
     DcEngageGeometry::AvoidSphere sphere;
     sphere.x = 6.0f;
     sphere.r = 3.0f;
-    EXPECT_TRUE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 0), 3.0f));
-    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 4), 3.0f));
-    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(0, 0, 0), 3.0f));
-    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(10, 0, 0), 3.0f));
+    sphere.maxAggroHeight = 6.0f;
+    EXPECT_TRUE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 4)));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(4, 0, 7)));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(0, 0, 0)));
+    EXPECT_FALSE(DcEngageGeometry::BystanderCoversPoint(sphere, Position(10, 0, 0)));
     std::vector<G3D::Vector3> const path{{0, 0, 0}, {10, 0, 0}};
     size_t leg = 0;
     EXPECT_EQ(DcEngageGeometry::FirstViolatedSphereOnPolyline(path, {sphere}, leg), 0);
