@@ -20,6 +20,18 @@
 
 namespace DungeonClearDispatch
 {
+    // World-thread settings handlers must keep using the recorded owner while
+    // the runner is outdoors, even though the tank may no longer be alive.
+    inline ObjectGuid ActiveSettingsOwner(Player* issuer)
+    {
+        ObjectGuid const episodeOwner = DcCorpseRun::ControlOwner(issuer);
+        if (!episodeOwner.IsEmpty())
+            return episodeOwner;
+        if (Player* owner = DcLeaderSignal::FindRunOwner(issuer))
+            return owner->GetGUID();
+        return ObjectGuid::Empty;
+    }
+
     // Dispatch "dc <sub>" to the issuer's group's elected leader tank — the
     // single bot that owns the run for the whole party or raid (see
     // DcLeaderSignal::FindLeaderTank). All DC state lives on the leader, so

@@ -100,19 +100,13 @@ namespace
     void HandleSettingsCommand(Player* player, std::string const& subCmd,
                                std::string const& param)
     {
-        // The run owner is this party's leader tank, if one exists. sync works
-        // without one (it just reports the server defaults so the addon panel
-        // can render anywhere); set/reset need an owner to attach the override
-        // to and report an error when there's no tank in the group.
-        ObjectGuid owner = DcCorpseRun::ControlOwner(player);
+        // Older settings allow preselection on a living tank. Corpse-run
+        // recovery is only selectable on a run that has already started.
+        ObjectGuid const activeOwner = DungeonClearDispatch::ActiveSettingsOwner(player);
+        ObjectGuid owner = activeOwner;
         if (owner.IsEmpty())
-        {
-            Player* leader = DcLeaderSignal::FindRunOwner(player);
-            if (!leader)
-                leader = DcLeaderSignal::FindLeaderTank(player);
-            if (leader)
+            if (Player* leader = DcLeaderSignal::FindLeaderTank(player))
                 owner = leader->GetGUID();
-        }
 
         if (subCmd == "sync")
         {
@@ -143,6 +137,11 @@ namespace
         }
 
         std::string const key = param.substr(0, sep);
+        if (key == "CorpseRunRecovery" && activeOwner.IsEmpty())
+        {
+            SendAddonError(player, "Start dungeon clear before changing corpse-run recovery.");
+            return;
+        }
         std::string const valStr = param.substr(sep + 1);
 
         char* end = nullptr;

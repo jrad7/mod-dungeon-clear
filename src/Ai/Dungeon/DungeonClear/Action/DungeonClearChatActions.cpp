@@ -27,6 +27,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMapScope.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
@@ -1364,12 +1365,20 @@ bool DcResumeOnDoorOpenedAction::Execute(Event event)
 
 bool DcCorpseRunAction::Execute(Event event)
 {
+    // Party-chat keywords can be delivered to bots in another instance.
+    if (!DcMapScope::Contains(bot->FindMap(), event.getOwner()))
+        return true;
     Player* runOwner = DcLeaderSignal::FindRunOwner(bot);
     if (runOwner ? runOwner != bot : !DcLeaderSignal::IsDungeonClearLeader(bot))
         return true;
     if (!IsAuthorized(bot, event))
     {
         DcRefuse(botAI, bot, "Not authorized to change corpse-run recovery");
+        return false;
+    }
+    if (!runOwner)
+    {
+        DcRefuse(botAI, bot, "Start dungeon clear before changing corpse-run recovery.");
         return false;
     }
 

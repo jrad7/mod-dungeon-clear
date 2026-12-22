@@ -156,7 +156,7 @@ tuning. See the
 wiki page.
 
 `DungeonClear.CorpseRunRecovery` is the server setting for corpse-run recovery.
-Unset behaves as `0`. Use `dc corpserun on|off` in party chat or
+Unset behaves as `0`. After `dc on`, use `dc corpserun on|off` in party chat or
 `.dc corpserun on|off` to override it for the current run. The selection is
 cleared when the run ends, including after an automatic disable; select it
 again after `dc on` if needed. Switching recovery off during a corpse run
