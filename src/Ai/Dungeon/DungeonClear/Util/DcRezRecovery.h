@@ -63,6 +63,8 @@ namespace DcRezRecovery
         // Consumed on RAID runs only — each paired rezzer walks to its own
         // corpse; 5-mans keep the single rezzer/target above.
         std::vector<std::pair<ObjectGuid, ObjectGuid>> pairs;
+        bool corpseRunMovement = false;
+        bool corpseRunRez = false;
     };
 
     // The corpse `bot` is assigned to raise under `plan`, or Empty when it is
@@ -122,6 +124,28 @@ namespace DcRezRecovery
     // Bib." — one status-panel sentence for the current recovery, empty when
     // none is in progress. Read-only (no clock side effects).
     std::string DescribeWait(Player* bot);
+}
+
+namespace DcCorpseRun
+{
+    struct Status
+    {
+        bool active = false;
+        bool involved = false; // includes a latched abort until disable runs
+        uint32 map = 0;
+        uint32 instance = 0;
+        char const* phase = nullptr; // named active leg for the run owner's STATUS
+    };
+
+    Status Inspect(Player* bot);
+    void Tick();
+    // Return true for any dead member whose stock actions the episode owns.
+    bool OwnsDeath(Player* bot);
+    bool WaitForAdmission(Player* bot);
+    bool CanRelease(Player* bot);
+    bool Release(Player* bot);
+    bool WalkGhost(Player* bot);
+    bool MoveSurvivor(Player* bot);
 }
 
 #endif  // _PLAYERBOT_DCREZRECOVERY_H

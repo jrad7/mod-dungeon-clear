@@ -98,6 +98,15 @@ DungeonClear.Enable = 1
 
 DungeonClear.PreventBotRelease = 1
 
+#    DungeonClear.CorpseRunRecovery
+#        In a five-player dungeon, when no living member can resurrect, let one
+#        dead bot with a learned resurrection spell release and walk back in
+#        through the dungeon portal. The survivors meet and escort it so it can
+#        raise the remaining party. Full wipes and raids use ordinary recovery.
+#        Requires PostCombatRez.
+#        Default: 0 (disabled)
+DungeonClear.CorpseRunRecovery = 0
+
 #
 #    DungeonClear.RecordDecisions
 #        Diagnostics. 0 (default): off. 1: append every boss-approach decision

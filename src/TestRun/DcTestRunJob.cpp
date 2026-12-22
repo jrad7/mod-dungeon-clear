@@ -51,6 +51,7 @@
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
@@ -1720,8 +1721,17 @@ void DcTestRunJob::TrackDeaths(Player* tank)
         _lastDeathEngaged = _engaged;
     };
 
-    auto onTankMap = [tank](Player* member)
-    { return member && member->IsInWorld() && member->GetMapId() == tank->GetMapId(); };
+    auto const corpseRun = DcCorpseRun::Inspect(tank);
+    auto onTankMap = [tank, corpseRun](Player* member)
+    {
+        if (!member || !member->IsInWorld())
+            return false;
+        // Keep observing both the outdoors (runner) and this instance (the
+        // remaining party) even when the runner happens to be the tank.
+        if (corpseRun.involved)
+            return DcCorpseRun::Inspect(member).involved;
+        return member->GetMapId() == tank->GetMapId();
+    };
 
     if (onTankMap(tank))
         observe(tank);
@@ -1998,6 +2008,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
     {
         AiObjectContext* ctx = tankAI->GetAiObjectContext();
         DcRunState const& rs = DcRun::Of(ctx);
+        auto const corpseRun = DcCorpseRun::Inspect(tank);
 
         // Scenario scope + success. The skip fill is re-asserted every tick (see
         // ApplyScenarioSkips); the predicate is read straight off the instance
@@ -2183,7 +2194,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // gating on `inCombat` here would report nothing on exactly that case.
         // The combat line is what stays conditional, so a run frozen on
         // navigation does not carry a blame line with nothing to blame.
-        if (!_frozenDumpLogged && _limits.noProgressMs &&
+        if (!corpseRun.active && !_frozenDumpLogged && _limits.noProgressMs &&
             _sinceProgressMs >= _limits.noProgressMs / 2)
         {
             _frozenDumpLogged = true;
@@ -2228,7 +2239,14 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // Dead = dead OR ghost (a released bot is still a wiped bot). Members off
         // the leader's map are ignored, matching the trigger's own convention:
         // someone alive back in town is not a party that is still fighting.
-        bool anyAlive = tank->IsAlive();
+        auto const inWipeScope = [&](Player const* p)
+        {
+            if (corpseRun.involved)
+                return p->IsInWorld() && p->GetMapId() == corpseRun.map &&
+                       p->GetInstanceId() == corpseRun.instance;
+            return p->GetMapId() == tank->GetMapId();
+        };
+        bool anyAlive = tank->IsAlive() && inWipeScope(tank);
         if (anyAlive)
             _lastAliveMember = tank->GetName();
         else if (Group* group = tank->GetGroup())
@@ -2236,7 +2254,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->GetSource();
-                if (!member || member == tank || member->GetMapId() != tank->GetMapId())
+                if (!member || member == tank || !inWipeScope(member))
                     continue;
                 if (member->IsAlive())
                 {
@@ -2254,7 +2272,8 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         obs.partyWiped = !anyAlive;
         obs.wipedForMs = _wipedForMs;
 
-        stallReason = ctx->GetValue<std::string&>(DcKey::StallReason)->Get();
+        if (!corpseRun.active)
+            stallReason = ctx->GetValue<std::string&>(DcKey::StallReason)->Get();
         if (!stallReason.empty())
             _stalledForMs += dt;
         else
@@ -2262,7 +2281,10 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         obs.stalled = !stallReason.empty();
         obs.stalledForMs = _stalledForMs;
 
-        obs.sinceProgressMs = _sinceProgressMs;
+        // Each leg boundary also bumps eventProgressSeq. While the bounded
+        // episode owns movement, custom short stall/no-progress limits must
+        // not preempt its own deadline and named disable.
+        obs.sinceProgressMs = corpseRun.active ? 0 : _sinceProgressMs;
     }
 
     DcTestRun::Verdict const verdict = DcTestRun::Classify(obs, _limits);

@@ -834,7 +834,7 @@ bool DungeonClearRoomPreClearHoldTrigger::IsActive()
 
 bool DungeonClearPartyDiedTrigger::IsActive()
 {
-    if (!bot)
+    if (!bot || DcCorpseRun::Inspect(bot).involved)
         return false;
     if (!IsTerminalDriver(bot))
         return false;
@@ -898,6 +898,8 @@ bool DungeonClearRezPartyTrigger::IsActive()
         return false;
 
     DcRezRecovery::Plan const plan = DcRezRecovery::Evaluate(bot);
+    if (plan.corpseRunMovement)
+        return true;
     // PairedTargetFor covers both elections: the single rezzer everywhere, plus
     // this bot's parallel pair on a raid run.
     return plan.verdict.outcome == DcRezDecision::Outcome::Hold &&
@@ -907,7 +909,7 @@ bool DungeonClearRezPartyTrigger::IsActive()
 
 bool DungeonClearAllClearedTrigger::IsActive()
 {
-    if (!bot)
+    if (!bot || DcCorpseRun::Inspect(bot).involved)
         return false;
     if (!IsTerminalDriver(bot))
         return false;
@@ -973,7 +975,7 @@ bool DungeonClearAllClearedTrigger::IsActive()
 
 bool DungeonClearRecoverStrandedTrigger::IsActive()
 {
-    if (!bot || bot->isDead())
+    if (!bot || bot->isDead() || DcCorpseRun::Inspect(bot).involved)
         return false;
     Map* map = bot->GetMap();
     if (!map || !map->IsDungeon())

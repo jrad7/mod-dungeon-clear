@@ -27,6 +27,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcLyceumCloseUpDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcOculusPlan.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
@@ -325,6 +326,17 @@ float DungeonClearMultiplier::GetValue(Action* action)
 
     if (ConflictsWithHealerHold(bot, name))
         return 0.0f;
+
+    if (DcCorpseRun::Inspect(bot).involved)
+    {
+        if (name == "dungeon clear rez party" || name == "dungeon clear disable on death")
+            return 1.0f;
+        if (name.compare(0, 13, "dungeon clear") == 0 || dynamic_cast<MovementAction*>(action) ||
+            dynamic_cast<AttackAction*>(action) || name == "pull action" || name == "pull start")
+            return 0.0f;
+        // Keep ordinary non-movement recovery, especially drinking before a cast.
+        return 1.0f;
+    }
 
     if (float const clamp = RazorgorePossessionClamp(bot, name); clamp != 1.0f)
         return clamp;

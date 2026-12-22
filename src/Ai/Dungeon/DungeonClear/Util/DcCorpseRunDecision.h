@@ -1,0 +1,336 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
+ * and/or modify it under version 3 of the License, or (at your option), any later version.
+ */
+
+#ifndef _PLAYERBOT_DCCORPSERUNDECISION_H
+#define _PLAYERBOT_DCCORPSERUNDECISION_H
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "G3D/Vector3.h"
+
+#include "DcRezDecision.h"
+
+namespace DcCorpseRunDecision
+{
+    enum class Phase { Release, GhostWalk, Revive, Meet, Escort, Rez, Resume, Abort };
+    enum class Reason
+    {
+        Eligible, Wipe, NoBotSurvivor, NoRunner,
+        WrongInstance, RunnerMissing, RunnerDied, NoPortal, RunEnded, Engaged, Waiting,
+        Advanced, ReleaseTimeout, GhostWalkTimeout, ReviveTimeout, MeetTimeout,
+        EscortTimeout, RezTimeout
+    };
+
+    struct Member
+    {
+        bool dead;
+        bool bot;
+        bool healer;
+        bool preferredClass;
+        bool knowsResurrect;
+        bool inInstance;
+    };
+
+    struct Admission
+    {
+        Reason reason;
+        int runner = -1;
+    };
+
+    inline constexpr bool CanStart(bool enabled, DcRezDecision::Result const& ordinary)
+    {
+        return enabled && ordinary.outcome == DcRezDecision::Outcome::Disable &&
+               ordinary.reason == DcRezDecision::Reason::NoRezzer;
+    }
+
+    inline Admission Admit(std::span<Member const> members)
+    {
+        bool survivor = false, botSurvivor = false, wrongInstance = false;
+        int best = -1, bestRank = -1;
+        for (std::size_t i = 0; i < members.size(); ++i)
+        {
+            Member const& m = members[i];
+            if (!m.dead && m.inInstance)
+            {
+                survivor = true;
+                botSurvivor |= m.bot;
+            }
+            if (!m.dead || !m.bot || !m.knowsResurrect)
+                continue;
+            if (!m.inInstance)
+            {
+                wrongInstance = true;
+                continue;
+            }
+            int const rank = m.healer ? 2 : m.preferredClass ? 1 : 0;
+            if (rank > bestRank)
+            {
+                bestRank = rank;
+                best = static_cast<int>(i);
+            }
+        }
+        if (!survivor)
+            return {Reason::Wipe};
+        if (!botSurvivor)
+            return {Reason::NoBotSurvivor};
+        if (best < 0)
+            return {wrongInstance ? Reason::WrongInstance : Reason::NoRunner};
+        return {Reason::Eligible, best};
+    }
+
+    struct Signals
+    {
+        bool survivor = true;
+        bool runnerPresent = true;
+        bool runnerDied = false;
+        bool invalidPortal = false;
+        bool wrongInstance = false;
+        bool engaged = false;
+        bool released = false;
+        bool portalEntered = false;
+        bool revivedInInstance = false;
+        bool met = false;
+        bool escorted = false;
+        bool restored = false;
+    };
+
+    struct Step
+    {
+        Phase phase;
+        Reason reason;
+    };
+
+    struct Limit { std::uint32_t ms; Reason reason; };
+
+    inline constexpr Limit Deadline(Phase phase)
+    {
+        switch (phase)
+        {
+            case Phase::Release:   return {15000, Reason::ReleaseTimeout};
+            case Phase::GhostWalk: return {240000, Reason::GhostWalkTimeout};
+            case Phase::Revive:    return {30000, Reason::ReviveTimeout};
+            case Phase::Meet:      return {240000, Reason::MeetTimeout};
+            case Phase::Escort:    return {300000, Reason::EscortTimeout};
+            case Phase::Rez:       return {150000, Reason::RezTimeout};
+            default:               return {0, Reason::Waiting};
+        }
+    }
+
+    inline constexpr bool Active(Phase phase) { return phase >= Phase::Release && phase <= Phase::Rez; }
+
+    inline constexpr bool GhostPortalSphereContains(float dx, float dy, float dz, float radius)
+    {
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
+    }
+
+    // Nonzero motion alone lets two projected endpoints send us back and forth.
+    inline constexpr bool GhostPartialLegAdvances(float startDistance, float endDistance)
+    {
+        return startDistance - endDistance >= 1.0f;
+    }
+
+    // Join the furthest waypoint that actually starts movement. Visit each
+    // candidate at most once, and don't re-probe the leg we just rejected.
+    template<class TryWaypoint>
+    std::optional<std::size_t> JoinGhostApproach(std::size_t count, std::optional<std::size_t> rejected,
+                                                TryWaypoint tryWaypoint)
+    {
+        while (count != 0)
+        {
+            --count;
+            if (rejected != count && tryWaypoint(count))
+                return count;
+        }
+        return std::nullopt;
+    }
+
+    inline constexpr float MeetProgressYards = 1.5f;
+    inline constexpr float RecoveryEndpointTolerance = 1.5f;
+
+    // Tolerate ordinary navmesh-to-ground Z normalization, not projection
+    // onto a distant polygon or another floor. Check the point actually issued.
+    inline constexpr bool RecoveryEndpointOnMesh(bool found, float distance)
+    {
+        return found && distance <= RecoveryEndpointTolerance;
+    }
+
+    struct MeetFallback
+    {
+        static constexpr std::uint32_t StallMs = 10000;
+        std::optional<std::uint32_t> sinceProgress;
+        std::optional<std::uint32_t> sinceCatchUp;
+        bool rezzerApproaches = false;
+
+        void ReturnToSurvivors(std::uint32_t now)
+        {
+            sinceProgress = now;
+            sinceCatchUp.reset();
+            rezzerApproaches = false;
+        }
+
+        bool CatchUpExpired(bool caughtUp, std::uint32_t now)
+        {
+            if (caughtUp)
+                sinceCatchUp.reset();
+            else if (!sinceCatchUp)
+                sinceCatchUp = now;
+            return sinceCatchUp && now - *sinceCatchUp >= StallMs;
+        }
+
+        void Observe(bool eligible, bool survivorProgress, std::uint32_t now)
+        {
+            if (!eligible)
+                *this = {};
+            else if (!rezzerApproaches)
+            {
+                if (!sinceProgress || survivorProgress)
+                    sinceProgress = now;
+                else if (now - *sinceProgress >= StallMs)
+                    rezzerApproaches = true;
+            }
+        }
+    };
+
+    struct MeetMember
+    {
+        bool rallied = false;
+
+        void Observe(bool nearRezzer) { rallied |= nearRezzer; }
+        bool Holds(bool rezzerApproaches) const { return rezzerApproaches && !rallied; }
+    };
+
+    template<class Id>
+    struct MeetCandidate { Id id; float distance; };
+
+    // Distance ranks new targets only. A winding route can temporarily take
+    // the rezzer nearer to someone else; keep the unreached, reachable target.
+    template<class Id>
+    std::optional<MeetCandidate<Id>> SelectMeetCandidate(std::span<MeetCandidate<Id> const> candidates,
+        std::span<Id const> rejected, std::optional<Id> pinned)
+    {
+        std::optional<MeetCandidate<Id>> nearest;
+        for (auto const& candidate : candidates)
+        {
+            bool const isPinned = pinned == candidate.id;
+            if (!isPinned && nearest && nearest->distance <= candidate.distance)
+                continue;
+            bool refused = false;
+            for (Id const& id : rejected)
+                refused |= candidate.id == id;
+            if (refused)
+                continue;
+            if (isPinned)
+                return candidate;
+            nearest = candidate;
+        }
+        return nearest;
+    }
+
+    struct MeetTrailStep { std::size_t from, to, goal; };
+
+    struct MeetTrailProgress
+    {
+        std::optional<std::size_t> goal;
+        std::size_t bestRemaining = 0;
+
+        bool Arrived(MeetTrailStep step)
+        {
+            auto remaining = [&](std::size_t i) { return i < step.goal ? step.goal - i : i - step.goal; };
+            if (goal != step.goal)
+            {
+                goal = step.goal;
+                bestRemaining = remaining(step.from);
+            }
+            auto const next = remaining(step.to);
+            if (next >= bestRemaining)
+                return false;
+            bestRemaining = next;
+            return true;
+        }
+    };
+
+    inline constexpr Reason ReleaseAdmission(bool livingBotInInstance, bool partyEngaged)
+    {
+        if (!livingBotInInstance)
+            return Reason::NoBotSurvivor;
+        return partyEngaged ? Reason::Engaged : Reason::Eligible;
+    }
+
+    inline bool PathCrossesAggro(G3D::Vector3 const& center, float radius, float zBand,
+                                G3D::Vector3 const& origin, std::span<G3D::Vector3 const> path)
+    {
+        for (std::size_t i = 1; i < path.size(); ++i)
+        {
+            auto const start = i == 1 ? origin : path[i - 1];
+            auto const delta = path[i] - start;
+            auto const offset = start - center;
+            // Clip to the creature's vertical attack band before testing the closest point.
+            float lo = 0.0f, hi = 1.0f;
+            if (delta.z != 0.0f)
+            {
+                float const a = (-zBand - offset.z) / delta.z;
+                float const b = ( zBand - offset.z) / delta.z;
+                lo = std::max(lo, std::min(a, b));
+                hi = std::min(hi, std::max(a, b));
+                if (lo > hi)
+                    continue;
+            }
+            else if (std::fabs(offset.z) > zBand)
+                continue;
+            float const lengthSq = delta.squaredLength();
+            float const t = lengthSq > 0.0f ? std::clamp(-offset.dot(delta) / lengthSq, lo, hi) : lo;
+            if ((offset + delta * t).squaredLength() < radius * radius)
+                return true;
+        }
+        return false;
+    }
+
+    // Wall-clock deadlines are intentional: the party can defend itself, but an
+    // endless stream of respawns (or a stuck engagement) cannot hold a run forever.
+    inline constexpr Step Advance(Phase phase, std::uint32_t elapsed, Signals const& s)
+    {
+        if (!Active(phase))
+            return {phase, Reason::Waiting};
+        if (!s.survivor)
+            return {Phase::Abort, Reason::Wipe};
+        if (!s.runnerPresent)
+            return {Phase::Abort, Reason::RunnerMissing};
+        if (s.runnerDied)
+            return {Phase::Abort, Reason::RunnerDied};
+        if (s.wrongInstance)
+            return {Phase::Abort, Reason::WrongInstance};
+        if (s.invalidPortal)
+            return {Phase::Abort, Reason::NoPortal};
+        Limit const limit = Deadline(phase);
+        if (elapsed >= limit.ms)
+            return {Phase::Abort, limit.reason};
+        if (s.engaged)
+            return {phase, Reason::Engaged};
+        switch (phase)
+        {
+            case Phase::Release:   if (s.released) return {Phase::GhostWalk, Reason::Advanced}; break;
+            case Phase::GhostWalk: if (s.portalEntered) return {Phase::Revive, Reason::Advanced}; break;
+            case Phase::Revive:    if (s.revivedInInstance) return {Phase::Meet, Reason::Advanced}; break;
+            case Phase::Meet:      if (s.met) return {Phase::Escort, Reason::Advanced}; break;
+            case Phase::Escort:    if (s.escorted) return {Phase::Rez, Reason::Advanced}; break;
+            case Phase::Rez:       if (s.restored) return {Phase::Resume, Reason::Advanced}; break;
+            default: break;
+        }
+        return {phase, Reason::Waiting};
+    }
+
+    inline constexpr Step Tick(Phase phase, std::uint32_t started, std::uint32_t now, Signals const& s)
+    {
+        return Advance(phase, now - started, s);
+    }
+}
+
+#endif // _PLAYERBOT_DCCORPSERUNDECISION_H

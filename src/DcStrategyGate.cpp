@@ -18,6 +18,7 @@
 #include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFollowerLifecycle.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 
 namespace
@@ -41,7 +42,10 @@ namespace
     {
         AiObjectContext* ctx = botAI->GetAiObjectContext();
 
-        if (DcRun::Of(ctx).enabled)
+        // The selected runner can be the run owner. Releasing to the
+        // graveyard must strip outdoor strategies without taking the active
+        // instance's run with it. Its in-instance driver still owns disable.
+        if (DcRun::Of(ctx).enabled && !DcCorpseRun::Inspect(bot).involved)
             DcActionShared::DisableDungeonClear(
                 botAI, "Left the dungeon \xe2\x80\x94 dungeon clear disabled.");
 

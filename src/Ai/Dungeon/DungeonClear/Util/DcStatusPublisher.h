@@ -36,7 +36,7 @@ public:
     // Unconditionally send the current STATUS payload and refresh the
     // change-detector's snapshot for this bot, so an explicit request never
     // provokes a duplicate push on the following tick.
-    static void PushStatus(PlayerbotAI* botAI);
+    static void PushStatus(PlayerbotAI* botAI, bool notifyObserver = false);
 
     static void MarkActiveTank(ObjectGuid tank);
 

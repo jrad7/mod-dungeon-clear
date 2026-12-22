@@ -28,6 +28,7 @@
 #define _DUNGEONCLEAR_STAYDEADACTION_H
 
 #include "ReleaseSpiritAction.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 
 class PlayerbotAI;
 
@@ -38,6 +39,29 @@ public:
         : AutoReleaseSpiritAction(botAI, "auto release") {}
 
     bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
+class DcFindCorpseAction : public FindCorpseAction
+{
+public:
+    using FindCorpseAction::FindCorpseAction;
+    bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
+// Preserve the stock implementation outside a managed death, whether the
+// action was queued by the dead strategy or requested by name.
+template <class Base>
+class DcGuardCorpseAction : public Base
+{
+public:
+    explicit DcGuardCorpseAction(PlayerbotAI* ai) : Base(ai) {}
+    bool isUseful() override { return !DcCorpseRun::OwnsDeath(this->bot) && Base::isUseful(); }
+    bool Execute(Event event) override
+    {
+        return !DcCorpseRun::OwnsDeath(this->bot) && Base::Execute(std::move(event));
+    }
 };
 
 #endif

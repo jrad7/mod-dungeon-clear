@@ -158,6 +158,7 @@ namespace DcActionShared
     // this is also where the `.dc test` harness observes the run ending (see
     // DcTestRunManager::OnRunDisabled — a no-op outside a monitored test run).
     void DisableDungeonClear(PlayerbotAI* botAI, std::string const& reason);
+    void DisableDungeonClear(PlayerbotAI* ownerAI, std::string const& reason, Player* instanceMember);
 
     // Mode stays enabled; set a stall reason the fallback trigger / `dc status`
     // read, announced once per reason change.

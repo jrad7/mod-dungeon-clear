@@ -10,6 +10,9 @@
 
 bool DungeonClearStayDeadAction::isUseful()
 {
+    if (DcCorpseRun::OwnsDeath(bot))
+        return DcCorpseRun::CanRelease(bot);
+
     // Dungeon/raid maps only. The stay-dead override exists for the wipe-recovery
     // case — a party corpse-run or rez inside an instance — so a bot dead out in
     // the open world keeps stock auto-release (a world bot left as a corpse just
@@ -27,5 +30,26 @@ bool DungeonClearStayDeadAction::isUseful()
     if (DcSettings::GetBool(bot, "PreventBotRelease"))
         return false;  // never auto-release; bot stays a corpse until rezzed
 
+    if (DcCorpseRun::WaitForAdmission(bot))
+        return DcCorpseRun::CanRelease(bot);
     return AutoReleaseSpiritAction::isUseful();
+}
+
+bool DungeonClearStayDeadAction::Execute(Event event)
+{
+    if (DcCorpseRun::OwnsDeath(bot))
+        return DcCorpseRun::CanRelease(bot) && DcCorpseRun::Release(bot);
+    return AutoReleaseSpiritAction::Execute(std::move(event));
+}
+
+bool DcFindCorpseAction::isUseful()
+{
+    return DcCorpseRun::OwnsDeath(bot) || FindCorpseAction::isUseful();
+}
+
+bool DcFindCorpseAction::Execute(Event event)
+{
+    if (DcCorpseRun::OwnsDeath(bot))
+        return DcCorpseRun::WalkGhost(bot);
+    return FindCorpseAction::Execute(std::move(event));
 }

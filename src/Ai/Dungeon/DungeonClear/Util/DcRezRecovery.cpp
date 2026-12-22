@@ -5,12 +5,17 @@
 
 #include "DcRezRecovery.h"
 
+#include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcCorpseRunDecision.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
@@ -18,14 +23,22 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+#include "Ai/Dungeon/DungeonClear/Util/LongRangePathfinder.h"
+#include "Ai/Dungeon/DungeonClear/Data/DeadminesGhostApproach.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+#include "Ai/Dungeon/DungeonClear/Util/NavmeshSnap.h"
 #include "TestRun/DcTestDungeonRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 #include "Util/DcSpellCooldownCompat.h"
 
 #include <algorithm>
+#include <atomic>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "CellImpl.h"
@@ -33,15 +46,692 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupMgr.h"
 #include "InstanceScript.h"
 #include "Log.h"
 #include "Map.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Opcodes.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "World.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+
+namespace
+{
+    using namespace DcCorpseRunDecision;
+    std::atomic<unsigned> episodeCount{0};
+
+    struct SurvivorLeg
+    {
+        bool launched = false;
+        std::optional<Position> completeLegEnd;
+        std::optional<MeetTrailStep> trailStep;
+    };
+}
+
+struct DcCorpseRunEpisode
+{
+    DcCorpseRunEpisode() { ++episodeCount; }
+    ~DcCorpseRunEpisode() { --episodeCount; }
+
+    std::mutex mutex; // shared by the instance and the outdoor map update threads
+    ObjectGuid owner;
+    ObjectGuid runner;
+    ObjectGuid group;
+    ObjectGuid escortCorpse;
+    ObjectGuid rezCorpse;
+    bool escortReady = false;
+    uint32 map = 0;
+    uint32 instance = 0;
+    Phase phase = Phase::Release;
+    Reason abortReason = Reason::Waiting;
+    uint32 since = 0;
+    uint32 portal = 0;
+    std::optional<std::size_t> portalWaypoint;
+    MeetFallback meetFallback;
+    std::vector<MeetCandidate<ObjectGuid>> meetCandidates;
+    std::vector<ObjectGuid> meetRejected;
+    std::optional<ObjectGuid> meetPinned;
+    bool meetGroupCaughtUp = true;
+    struct SurvivorProgress
+    {
+        float bestDistance;
+        MeetMember member;
+        MeetTrailProgress trail;
+        std::optional<Position> completeLegEnd;
+        std::optional<MeetTrailStep> trailStep;
+    };
+    std::unordered_map<ObjectGuid, SurvivorProgress> meetProgress;
+    bool released = false;
+    bool portalEntered = false;
+    bool invalidPortal = false;
+    bool wrongInstance = false;
+    bool engaged = false;
+    bool paused = false;
+    std::vector<Position> trail;
+    std::unordered_map<ObjectGuid, uint32> nextMove;
+};
+
+namespace
+{
+    std::mutex episodeIndexMutex;
+    // Own the episode until the world tick has completed any abort cleanup,
+    // even if a manual stop/disband has already reset the owner's run state.
+    std::unordered_map<ObjectGuid, std::shared_ptr<DcCorpseRunEpisode>> episodeIndex;
+    std::unordered_map<ObjectGuid, std::weak_ptr<DcCorpseRunEpisode>> runnerIndex;
+
+    std::shared_ptr<DcCorpseRunEpisode> FindEpisode(Player* bot)
+    {
+        if (!bot || !episodeCount.load(std::memory_order_relaxed))
+            return {};
+        std::lock_guard lock(episodeIndexMutex);
+        if (auto it = runnerIndex.find(bot->GetGUID()); it != runnerIndex.end())
+            return it->second.lock();
+        auto it = bot->GetGroup() ? episodeIndex.find(bot->GetGroup()->GetGUID()) : episodeIndex.end();
+        return it == episodeIndex.end() ? nullptr : it->second;
+    }
+
+    bool PublishEpisode(std::shared_ptr<DcCorpseRunEpisode> const& episode)
+    {
+        std::lock_guard lock(episodeIndexMutex);
+        if (runnerIndex.find(episode->runner) != runnerIndex.end() ||
+            !episodeIndex.emplace(episode->group, episode).second)
+            return false;
+        runnerIndex[episode->runner] = episode;
+        return true;
+    }
+
+    void UnpublishEpisode(DcCorpseRunEpisode const& e)
+    {
+        std::lock_guard lock(episodeIndexMutex);
+        runnerIndex.erase(e.runner);
+        episodeIndex.erase(e.group);
+    }
+
+    bool InEpisodeMap(Player const* player, DcCorpseRunEpisode const& episode)
+    {
+        return player && player->IsInWorld() && !player->IsBeingTeleported() &&
+               player->GetMapId() == episode.map && player->GetInstanceId() == episode.instance;
+    }
+
+    char const* PhaseName(Phase phase)
+    {
+        switch (phase)
+        {
+            case Phase::Release:   return "release";
+            case Phase::GhostWalk: return "ghost_walk";
+            case Phase::Revive:    return "revive";
+            case Phase::Meet:      return "meet";
+            case Phase::Escort:    return "escort";
+            case Phase::Rez:       return "rez";
+            case Phase::Resume:    return "resume";
+            case Phase::Abort:     return "abort";
+        }
+        return "";
+    }
+
+    char const* ReasonName(Reason reason)
+    {
+        switch (reason)
+        {
+            case Reason::Eligible:         return "no_rezzer";
+            case Reason::Wipe:             return "wipe";
+            case Reason::NoBotSurvivor:    return "no_bot_survivor";
+            case Reason::NoRunner:         return "no_dead_bot_with_resurrect";
+            case Reason::WrongInstance:    return "wrong_instance";
+            case Reason::RunnerMissing:    return "runner_missing";
+            case Reason::RunnerDied:       return "runner_died";
+            case Reason::NoPortal:         return "no_portal";
+            case Reason::RunEnded:         return "run_ended";
+            case Reason::Engaged:          return "party_engaged";
+            case Reason::Waiting:          return "waiting";
+            case Reason::Advanced:         return "leg_complete";
+            case Reason::ReleaseTimeout:   return "release_timeout";
+            case Reason::GhostWalkTimeout: return "ghost_walk_timeout";
+            case Reason::ReviveTimeout:    return "revive_timeout";
+            case Reason::MeetTimeout:      return "meet_timeout";
+            case Reason::EscortTimeout:    return "escort_timeout";
+            case Reason::RezTimeout:       return "rez_timeout";
+        }
+        return "";
+    }
+
+    // A resurrection-capable bot must have an actual repeatable party spell,
+    // not Reincarnation/Soulstone (different effects) or a cooldown battle rez.
+    SpellInfo const* FindKnownResurrectSpell(Player const* p, bool ordinaryOnly);
+    bool AnyMemberEngaged(std::vector<Player*> const& players);
+    bool CorpseAmongIdleHostiles(Player* corpse);
+    bool RezBlockedByInstance(Player* p);
+
+    bool TryStartCorpseRun(Player* bot, Player* owner, DcRunState& run,
+                           std::vector<Player*> const& players, uint32 now)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        std::vector<DcCorpseRunDecision::Member> choices;
+        choices.reserve(players.size());
+        for (Player* p : players)
+        {
+            bool const inInstance = p->IsInWorld() && p->GetMap() == bot->GetMap() &&
+                                    !p->IsBeingTeleported();
+            bool const dead = p->isDead();
+            if (inInstance && !dead && (p->IsInCombat() || DcCombatFlag::IsEngaged(p)))
+                return false;
+            bool const isBot = GET_PLAYERBOT_AI(p) != nullptr;
+            uint8 const cls = p->getClass();
+            bool const preferred = cls == CLASS_PRIEST || cls == CLASS_PALADIN || cls == CLASS_SHAMAN;
+            // Unreleased bodies still belong to the Player on this map.
+            bool const bodyHere = inInstance && (!dead || !p->HasPlayerFlag(PLAYER_FLAGS_GHOST));
+            choices.push_back({dead, isBot, PlayerbotAI::IsHeal(p), preferred,
+                               dead && isBot && FindKnownResurrectSpell(p, true), bodyHere});
+        }
+        auto const admission = Admit(choices);
+        if (admission.runner < 0)
+            return false;
+
+        Player* runner = players[admission.runner];
+        auto episode = std::make_shared<DcCorpseRunEpisode>();
+        episode->owner = owner->GetGUID();
+        episode->group = group->GetGUID();
+        episode->runner = runner->GetGUID();
+        episode->map = bot->GetMapId();
+        episode->instance = bot->GetInstanceId();
+        episode->since = now;
+        auto* ownerAI = GET_PLAYERBOT_AI(owner);
+        episode->trail = ownerAI->GetAiObjectContext()->GetValue<DcPullContext&>(DcKey::PullContext)->Get().breadcrumbs;
+
+        if (!PublishEpisode(episode))
+            return false;
+        LOG_INFO("playerbots.dungeonclear", "[DC:{}] Corpse run: {} elected to release",
+                 owner->GetName(), runner->GetName());
+        run.corpseRun = episode;
+        run.BumpEventProgress();
+        run.rezAnnounceMs = now ? now : 1;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+            DcStatusPublisher::SendAddonMessage(ai, "CHAT\t" + runner->GetName() +
+                " is walking back through the dungeon entrance to resurrect the party.");
+        return true;
+    }
+
+    constexpr float MeetRadius = 18.0f;
+    constexpr float EscortRadius = 24.0f;
+    constexpr float BodyRadius = 24.0f;
+
+    void SetPhase(Player* bot, DcRunState* run, DcCorpseRunEpisode& e, Step step, uint32 now)
+    {
+        if (bot)
+            LOG_INFO("playerbots.dungeonclear", "[DC:{}] Corpse run: {} -> {} ({}, {} ms)",
+                     bot->GetName(), PhaseName(e.phase), PhaseName(step.phase), ReasonName(step.reason),
+                     getMSTimeDiff(e.since, now));
+        e.phase = step.phase;
+        if (e.phase == Phase::Abort)
+            e.abortReason = step.reason;
+        e.since = now;
+        e.meetFallback = {};
+        e.meetCandidates.clear();
+        e.meetRejected.clear();
+        e.meetPinned.reset();
+        e.meetProgress.clear();
+        if (e.phase != Phase::Abort && run)
+            run->BumpEventProgress();
+    }
+
+    bool Near(Player const* a, Player const* b, float radius)
+    {
+        return a->GetExactDist(b) <= radius && a->IsWithinLOSInMap(b);
+    }
+
+    // Called only by the world tick, after both map update threads have
+    // finished. Keep only GUIDs and scalars from the party snapshot, so
+    // every trigger/action reads the same decision without retaining Players.
+    Player* UpdateCorpseRun(Group* group, Player* owner, DcRunState* run, DcCorpseRunEpisode& e, uint32 now)
+    {
+        Player* runner = ObjectAccessor::FindConnectedPlayer(e.runner);
+        Player* anchor = InEpisodeMap(owner, e) ? owner : InEpisodeMap(runner, e) ? runner : nullptr;
+        Player* corpse = nullptr;
+        Player* safeCorpse = nullptr;
+        int rank = -1, safeRank = -1;
+        e.meetCandidates.clear();
+        e.meetGroupCaughtUp = true;
+        bool survivorProgress = false;
+        bool const runnerInside = InEpisodeMap(runner, e);
+        bool const runnerAlive = runnerInside && runner->IsAlive();
+        Signals signals;
+        signals.survivor = runnerAlive && e.phase >= Phase::Meet;
+        signals.runnerPresent = runner && group && runner->GetGroup() == group;
+        signals.runnerDied = runnerInside && runner->isDead() && e.phase >= Phase::Meet;
+        signals.released = e.released;
+        signals.portalEntered = e.portalEntered;
+        signals.revivedInInstance = runnerAlive;
+        signals.invalidPortal = e.invalidPortal;
+        signals.wrongInstance = e.wrongInstance ||
+            (e.portalEntered && !runnerInside && runner && runner->IsInWorld() && !runner->IsBeingTeleported());
+        signals.met = true;
+        e.escortReady = true;
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+        {
+            Player* p = ref->GetSource();
+            if (!InEpisodeMap(p, e))
+                continue;
+            if (!anchor || (!anchor->IsAlive() && p->IsAlive()))
+                anchor = p;
+            signals.engaged |= DcCombatFlag::IsEngaged(p);
+            if (p->IsAlive())
+            {
+                if (p != runner && GET_PLAYERBOT_AI(p))
+                {
+                    signals.survivor = true;
+                    if (runnerAlive)
+                    {
+                        float const distance = runner->GetExactDist(p);
+                        bool const visible = distance <= EscortRadius && runner->IsWithinLOSInMap(p);
+                        bool const met = visible && distance <= MeetRadius;
+                        signals.met &= met;
+                        e.escortReady &= visible;
+                        if (e.phase == Phase::Meet)
+                        {
+                            auto& progress = e.meetProgress.try_emplace(p->GetGUID(),
+                                DcCorpseRunEpisode::SurvivorProgress{distance, {}, {}, {}, {}}).first->second;
+                            if (met && !progress.member.rallied)
+                                e.meetRejected.clear(); // new approach position can reach previously refused allies
+                            progress.member.Observe(met);
+                            if (!progress.member.rallied)
+                                e.meetCandidates.push_back({p->GetGUID(), distance});
+                            else
+                                e.meetGroupCaughtUp &= met;
+
+                            if (!e.meetFallback.rezzerApproaches)
+                            {
+                                if (progress.bestDistance - distance >= MeetProgressYards)
+                                {
+                                    progress.bestDistance = distance;
+                                    survivorProgress = true;
+                                }
+                                // Count actual arrival, not merely issuing a
+                                // spline. Breadcrumbs count only a new best
+                                // trail position in the requested direction.
+                                if (progress.completeLegEnd &&
+                                    p->GetExactDist(&*progress.completeLegEnd) <= MeetProgressYards)
+                                {
+                                    survivorProgress |= !progress.trailStep || progress.trail.Arrived(*progress.trailStep);
+                                    progress.completeLegEnd.reset();
+                                    progress.trailStep.reset();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                int const candidate = PlayerbotAI::IsHeal(p) ? 2 : PlayerbotAI::IsTank(p) ? 1 : 0;
+                if (candidate > rank)
+                {
+                    rank = candidate;
+                    corpse = p;
+                }
+                if (e.phase == Phase::Rez && candidate > safeRank &&
+                    (p == owner || !CorpseAmongIdleHostiles(p)))
+                {
+                    safeRank = candidate;
+                    safeCorpse = p;
+                }
+            }
+        }
+
+        e.engaged = signals.engaged;
+        e.paused = run && run->paused;
+        if (e.phase == Phase::Meet)
+        {
+            bool const eligible = runnerAlive && !signals.met && !e.engaged && !e.paused;
+            e.meetFallback.Observe(eligible, survivorProgress, now);
+            if (!eligible)
+            {
+                e.meetRejected.clear();
+                e.meetPinned.reset();
+                e.meetProgress.clear();
+            }
+            else if (e.meetPinned &&
+                     std::none_of(e.meetCandidates.begin(), e.meetCandidates.end(), [&](auto const& candidate)
+                     { return candidate.id == *e.meetPinned; }))
+                e.meetPinned.reset(); // no longer alive, present, or unmet
+        }
+        e.escortCorpse = corpse ? corpse->GetGUID() : ObjectGuid::Empty;
+        signals.escorted = e.escortReady && (!corpse || (runnerAlive && Near(runner, corpse, BodyRadius)));
+        signals.restored = !corpse;
+        e.rezCorpse = safeCorpse && runnerAlive && !e.engaged && !e.paused &&
+                      !runner->IsInCombat() && !RezBlockedByInstance(runner) ?
+                      safeCorpse->GetGUID() : ObjectGuid::Empty;
+
+        if (e.engaged || e.paused)
+            for (auto const& [guid, attemptedAt] : e.nextMove)
+                if (Player* p = ObjectAccessor::FindPlayer(guid); InEpisodeMap(p, e) &&
+                    p->GetMotionMaster()->GetCurrentMovementGeneratorType() == ESCORT_MOTION_TYPE)
+                    DcMovement::StopBot(p, DcMovement::Stop::Hold);
+
+        signals.engaged |= e.paused; // hold phase changes, never the wall clock
+        Step const step = run ? DcCorpseRunDecision::Tick(e.phase, e.since, now, signals)
+                              : Step{Phase::Abort, Reason::RunEnded};
+        Player* observer = anchor ? anchor : runner ? runner : owner;
+        if (step.phase != e.phase)
+            SetPhase(observer, run, e, step, now);
+        return anchor;
+    }
+
+    uint32 FindPortal(Player* bot, uint32 corpseMap)
+    {
+        float bestDistance = 0.0f;
+        uint32 best = 0;
+        for (auto const& [id, entrance] : sObjectMgr->GetAllAreaTriggerTeleports())
+        {
+            if (entrance.target_mapId != corpseMap)
+                continue;
+            AreaTrigger const* source = sObjectMgr->GetAreaTrigger(id);
+            if (!source || source->map != bot->GetMapId())
+                continue;
+            float const distance = bot->GetExactDistSq(source->x, source->y, source->z);
+            if (!best || distance < bestDistance || (distance == bestDistance && id < best))
+            {
+                bestDistance = distance;
+                best = id;
+            }
+        }
+        return best;
+    }
+
+    Movement::PointsArray DirectLeg(Player* bot, Position const& target, bool* complete = nullptr)
+    {
+        PathGenerator path(bot);
+        if (!path.CalculatePath(target.GetPositionX(), target.GetPositionY(), target.GetPositionZ()) ||
+            (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_SHORT | PATHFIND_NOT_USING_PATH)) ||
+            path.GetPath().size() < 2)
+            return {};
+        if (complete)
+            *complete = (path.GetPathType() & PATHFIND_NORMAL) &&
+                        !(path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_FARFROMPOLY));
+        return path.GetPath();
+    }
+
+    Movement::PointsArray StridedLeg(Player* bot, Position const& target)
+    {
+        auto route = ChunkedPathfinder::Build(bot, bot->GetMapId(), 0,
+            target.GetPositionX(), target.GetPositionY(), target.GetPositionZ(), 1);
+        if (route.segments.empty() || route.segments.front().polyline.empty())
+            return {};
+        auto points = std::move(route.segments.front().polyline);
+        points.insert(points.begin(), G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()));
+        return points;
+    }
+
+    // Limit the live spline, not the navmesh search, and retain its corners.
+    bool LimitLeg(Movement::PointsArray& points, float maxDistance)
+    {
+        if (points.size() < 2)
+            return false;
+        float length = 0.0f;
+        for (std::size_t i = 1; i < points.size(); ++i)
+        {
+            float const segment = (points[i] - points[i - 1]).length();
+            if (length + segment > maxDistance)
+            {
+                points[i] = points[i - 1] + (points[i] - points[i - 1]) * ((maxDistance - length) / segment);
+                points.resize(i + 1);
+                break;
+            }
+            length += segment;
+        }
+        return (points.back() - points.front()).squaredLength() >= 0.09f;
+    }
+
+    bool RecoveryEndpoint(Player const* bot, G3D::Vector3 const& point)
+    {
+        auto const snap = NavmeshSnap::Snap(bot->GetMap(), point.x, point.y, point.z, 2.0f, 3.0f);
+        return RecoveryEndpointOnMesh(snap.ok, snap.distance);
+    }
+
+    // Screen the whole capped spline (including bends), not just its endpoint.
+    struct MeetIdleHostiles
+    {
+        Player* bot;
+        Movement::PointsArray const& path;
+        G3D::Vector3 origin;
+        bool exposed = false;
+
+        void Visit(CreatureMapType& creatures)
+        {
+            if (exposed)
+                return;
+            constexpr float splinePadding = 2.0f;
+            for (auto const& ref : creatures)
+            {
+                Creature const* c = ref.GetSource();
+                if (!c->IsAlive() || !c->InSamePhase(bot) || c->IsEngaged() || c->IsInCombat() ||
+                    c->IsCombatDisallowed() || c->IsImmuneToPC() || c->IsCivilian() || c->IsNeutralToAll() ||
+                    DcEngageGeometry::IsDisplayedDead(c) || !c->IsHostileTo(bot))
+                    continue;
+                float const range = c->GetAggroRange(bot) + c->m_CombatDistance;
+                if (range <= 0.0f)
+                    continue;
+                float const floor = c->CanFly() ? std::numeric_limits<float>::infinity() :
+                    CREATURE_Z_ATTACK_RANGE + c->m_CombatDistance + c->GetObjectSize() + bot->GetObjectSize();
+                G3D::Vector3 const center(c->GetPositionX(), c->GetPositionY(), c->GetPositionZ());
+                if (PathCrossesAggro(center, range + splinePadding, floor + splinePadding, origin, path))
+                {
+                    exposed = true;
+                    return;
+                }
+            }
+        }
+
+        template<class T>
+        void Visit(GridRefMgr<T>&) {}
+    };
+
+    bool SoloMeetExposed(Player* bot, Movement::PointsArray const& points, float cap)
+    {
+        auto* map = bot->GetMap();
+        float const radius = cap + std::max({60.0f, map->GetVisibilityRange(),
+            MAX_AGGRO_RADIUS * sWorld->getRate(RATE_CREATURE_AGGRO)}) + 2.0f;
+        auto const origin = !bot->movespline->Finalized() && !bot->movespline->onTransport
+            ? G3D::Vector3(bot->movespline->ComputePosition()) : points.front();
+        MeetIdleHostiles blockers{bot, points, origin};
+        Cell::VisitObjects(origin.x, origin.y, map, blockers, radius);
+        return blockers.exposed;
+    }
+
+    SurvivorLeg LaunchSurvivorLeg(Player* bot, Movement::PointsArray& points, float cap,
+                                  bool complete, bool solo = false)
+    {
+        if (!LimitLeg(points, cap) || !RecoveryEndpoint(bot, points.back()))
+            return {};
+        if (points.size() == 2)
+        {
+            // Preserve the validated segment instead of having the core
+            // re-path a two-point escort to a different endpoint.
+            auto const midpoint = (points.front() + points.back()) * 0.5f;
+            points.insert(points.begin() + 1, midpoint);
+        }
+        if (solo && SoloMeetExposed(bot, points, cap))
+            return {};
+        SurvivorLeg leg;
+        leg.launched = DcMovement::SplinePath(GET_PLAYERBOT_AI(bot), points, MovementPriority::MOVEMENT_COMBAT);
+        if (leg.launched && complete)
+        {
+            auto const& end = points.back();
+            if (bot->GetExactDist(end.x, end.y, end.z) >= 2 * MeetProgressYards)
+                leg.completeLegEnd.emplace(end.x, end.y, end.z);
+        }
+        return leg;
+    }
+
+    SurvivorLeg WalkLongSurvivorLeg(Player* bot, Position const& target, float cap, bool requireComplete)
+    {
+        auto route = LongRangePathfinder::Build(bot, target.GetPositionX(), target.GetPositionY(),
+                                                target.GetPositionZ());
+        if (!route.reachable || route.segments.empty() || (requireComplete && !route.complete))
+            return {};
+        auto points = std::move(route.segments.front().polyline);
+        points.insert(points.begin(), G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()));
+        return LaunchSurvivorLeg(bot, points, cap, route.complete, requireComplete);
+    }
+
+    SurvivorLeg WalkSurvivorLeg(Player* bot, Position const& target, float cap)
+    {
+        bool complete = false;
+        auto points = DirectLeg(bot, target, &complete);
+        if (complete)
+        {
+            auto leg = LaunchSurvivorLeg(bot, points, cap, true);
+            if (leg.launched)
+                return leg;
+        }
+        return WalkLongSurvivorLeg(bot, target, cap, false);
+    }
+
+    bool LaunchGhostLeg(Player* bot, Movement::PointsArray& points, Position const& target, bool reachesGoal)
+    {
+        if (!LimitLeg(points, 120.0f))
+            return false;
+        auto const& end = points.back();
+        if (!reachesGoal && !GhostPartialLegAdvances(bot->GetExactDist(&target), target.GetExactDist(end.x, end.y, end.z)))
+            return false;
+        bot->GetMotionMaster()->Clear();
+        Movement::MoveSplineInit move(bot);
+        move.MovebyPath(points);
+        move.SetWalk(false);
+        return move.Launch() > 0;
+    }
+
+    bool PortalContains(AreaTrigger const& portal, G3D::Vector3 const& endpoint)
+    {
+        // Require the navmesh to put the player center inside the trigger.
+        // This is conservative for spherical triggers (the core also allows
+        // for unit size). WalkGhost still checks the live core predicate.
+        if (portal.radius > 0.0f)
+            return GhostPortalSphereContains(endpoint.x - portal.x, endpoint.y - portal.y,
+                                             endpoint.z - portal.z, portal.radius);
+        return Position(endpoint.x, endpoint.y, endpoint.z)
+            .IsWithinBox(Position(portal.x, portal.y, portal.z, portal.orientation),
+                         portal.length / 2, portal.width / 2, portal.height / 2);
+    }
+
+    void WalkPortalLeg(Player* bot, AreaTrigger const& portal, bool useDeadminesApproach,
+                       std::optional<std::size_t>& waypoint)
+    {
+        Position const center(portal.x, portal.y, portal.z);
+        auto reachesPortal = [&](Movement::PointsArray const& points)
+        {
+            return !points.empty() && PortalContains(portal, points.back());
+        };
+        constexpr float waypointRadius = 1.5f;
+        auto reachesWaypoint = [](Movement::PointsArray const& points, Position const& target)
+        {
+            return !points.empty() && target.GetExactDistSq(points.back().x, points.back().y, points.back().z) <=
+                waypointRadius * waypointRadius;
+        };
+
+        auto const& route = DcDeadminesGhostApproach::Waypoints;
+        auto selected = std::exchange(waypoint, std::nullopt);
+        auto tryStride = [&](Position const& target, auto reachesGoal)
+        {
+            auto points = StridedLeg(bot, target);
+            return LaunchGhostLeg(bot, points, target, reachesGoal(points));
+        };
+        auto tryWaypoint = [&](std::size_t index, bool allowPartial)
+        {
+            Position const& target = route[index];
+            auto points = DirectLeg(bot, target);
+            auto const reaches = [&](Movement::PointsArray const& path) { return reachesWaypoint(path, target); };
+            bool const complete = reaches(points);
+            return ((complete || allowPartial) && LaunchGhostLeg(bot, points, target, complete)) ||
+                   (allowPartial && tryStride(target, reaches));
+        };
+
+        std::optional<std::size_t> rejected;
+        if (selected)
+        {
+            while (*selected + 1 < route.size() && bot->GetExactDist(&route[*selected]) <= waypointRadius)
+                ++*selected;
+            if (bot->GetExactDist(&route[*selected]) > waypointRadius)
+            {
+                if (tryWaypoint(*selected, true))
+                {
+                    waypoint = selected;
+                    return;
+                }
+                rejected = selected;
+            }
+        }
+
+        auto portalPath = DirectLeg(bot, center);
+        bool const directReaches = reachesPortal(portalPath);
+        if (directReaches && LaunchGhostLeg(bot, portalPath, center, true))
+            return;
+
+        if (useDeadminesApproach)
+        {
+            waypoint = JoinGhostApproach(route.size(), rejected, [&](std::size_t i)
+            {
+                float const distance = bot->GetExactDist(&route[i]);
+                // At the start, a partial route can head toward the first
+                // waypoint. Rejoin only at a reachable alternative thereafter.
+                return distance > waypointRadius && distance <= 450.0f && tryWaypoint(i, i == 0 && !rejected);
+            });
+            if (waypoint)
+                return;
+        }
+
+        if (directReaches || !LaunchGhostLeg(bot, portalPath, center, false))
+            tryStride(center, reachesPortal);
+    }
+
+    // Prefer the contiguous section of the party's trail within reach. Use a
+    // short navmesh hop to it; if we walk off either end (or it isn't usable
+    // from this floor), continue via the ordinary pathfinder.
+    SurvivorLeg WalkTrailLeg(Player* bot, Position const& target, std::vector<Position> const& trail)
+    {
+        if (trail.size() > 1)
+        {
+            auto nearest = [&](Position const& pos)
+            {
+                return std::min_element(trail.begin(), trail.end(), [&](Position const& a, Position const& b)
+                {
+                    return a.GetExactDistSq(&pos) < b.GetExactDistSq(&pos);
+                });
+            };
+            auto const here = nearest(bot->GetPosition());
+            auto const goal = nearest(target);
+            if (here != goal && bot->GetExactDist(&*here) <= 12.0f)
+            {
+                auto const step = here + (goal > here ? 1 : -1);
+                auto leg = WalkSurvivorLeg(bot, *step, 24.0f);
+                if (leg.launched)
+                {
+                    if (leg.completeLegEnd && step->GetExactDist(&*leg.completeLegEnd) <= MeetProgressYards)
+                        leg.trailStep = MeetTrailStep{static_cast<std::size_t>(here - trail.begin()),
+                            static_cast<std::size_t>(step - trail.begin()),
+                            static_cast<std::size_t>(goal - trail.begin())};
+                    else
+                        leg.completeLegEnd.reset(); // not yet at the next breadcrumb
+                    return leg;
+                }
+            }
+        }
+        return WalkSurvivorLeg(bot, target, 28.0f);
+    }
+}
 
 namespace
 {
@@ -266,25 +956,68 @@ namespace
         return false;
     }
 
+    void FinishPartyRestore(DcRunState& run, PlayerbotAI* announcer)
+    {
+        if (run.rezAnnounceMs && announcer)
+            DcStatusPublisher::SendAddonMessage(announcer, "CHAT\tParty restored \xe2\x80\x94 resuming.");
+        run.rezPendingSinceMs = 0;
+        run.rezAnnounceMs = 0;
+        // An external resurrection can restore the party without ever
+        // producing another verdict that clears the NoRezzer floor.
+        run.noRezzerSinceMs = 0;
+        run.noRezzerQuietSinceMs = 0;
+    }
+
     DcRezRecovery::Plan EvaluateImpl(Player* bot, bool mutate)
     {
         DcRezRecovery::Plan plan;
         if (!bot)
             return plan;
 
+        // Managed movement and casting use the world-tick snapshot. An
+        // instance AI never needs to read/reset the outdoor owner's run.
+        if (auto episode = FindEpisode(bot); episode &&
+            (bot->GetGUID() == episode->runner || InEpisodeMap(bot, *episode)))
+        {
+            std::lock_guard lock(episode->mutex);
+            Phase const phase = episode->phase;
+            if (Active(phase) || phase == Phase::Abort)
+            {
+                if (episode->paused)
+                    return plan;
+                plan.verdict.outcome = DcRezDecision::Outcome::Hold;
+                plan.verdict.reason = DcRezDecision::Reason::NoRezzerInFight;
+                if (phase == Phase::Abort || !InEpisodeMap(bot, *episode))
+                    return plan; // neither the abort nor outdoor movement belongs to this engine
+                plan.corpseRunMovement = !episode->engaged &&
+                    (phase != Phase::Rez || bot->GetGUID() != episode->runner);
+                if (phase == Phase::Rez && !episode->rezCorpse.IsEmpty())
+                {
+                    plan.corpseRunRez = true;
+                    plan.verdict.reason = DcRezDecision::Reason::Recovering;
+                    plan.rezzer = episode->runner;
+                    plan.target = episode->rezCorpse;
+                }
+                return plan;
+            }
+        }
+
         Player* owner = ResolveRunOwner(bot);
         PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
         if (!ownerAI)
             return plan;
         DcRunState& run = DcRun::Of(ownerAI);
-        if (!run.enabled || run.paused)
-            return plan;  // a pause holds recovery too; clocks stay as-is
+        if (!run.enabled)
+            return plan;
+        bool const corpseRunEnabled = bot->GetMap()->IsNonRaidDungeon() &&
+                                      DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery");
+        uint32 const now = getMSTime();
+        if (run.paused)
+            return plan;
 
         std::vector<Member> members;
         std::vector<Player*> players;
         BuildSnapshot(bot, owner, members, players);
-
-        uint32 const now = getMSTime();
 
         bool anyDead = false;
         for (Member const& m : members)
@@ -292,31 +1025,8 @@ namespace
 
         if (!anyDead)
         {
-            if (mutate && (run.rezPendingSinceMs || run.rezAnnounceMs))
-            {
-                // A recovery episode just completed — everyone is back up. The
-                // rezzed member's low HP/mana now holds the tank via the
-                // default between-pulls readiness floors until they recover.
-                if (run.rezAnnounceMs)
-                    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
-                        DcStatusPublisher::SendAddonMessage(
-                            botAI, "CHAT\tParty restored \xe2\x80\x94 resuming.");
-                run.rezPendingSinceMs = 0;
-                run.rezAnnounceMs = 0;
-            }
-            // The NoRezzer floor's clocks belong to the episode that just ended,
-            // too. They are otherwise only cleared by a verdict OUTSIDE the
-            // no-rezzer branch, which a party with no living rez class never
-            // produces — so when a corpse is raised by anything other than the rez
-            // rung (a soulstone, a .revive, a human, another module's resurrect),
-            // noRezzerSinceMs stays stamped from that first death, and the NEXT
-            // death reads holdCapped at once and disables the run mid-fight,
-            // skipping the "finishing this fight first" hold.
             if (mutate)
-            {
-                run.noRezzerSinceMs = 0;
-                run.noRezzerQuietSinceMs = 0;
-            }
+                FinishPartyRestore(run, run.rezAnnounceMs ? GET_PLAYERBOT_AI(bot) : nullptr);
             return plan;  // None / NoDeaths
         }
 
@@ -328,7 +1038,9 @@ namespace
                 break;
             }
 
-        if (!DcRezRecovery::Enabled(bot))
+        bool const postCombatRez = corpseRunEnabled ? DcSettings::GetBool(owner->GetGUID(), "PostCombatRez")
+                                                    : DcRezRecovery::Enabled(bot);
+        if (!postCombatRez)
         {
             // Feature off: hand the party-died trigger its classic verdict.
             plan.verdict.outcome = DcRezDecision::Outcome::Disable;
@@ -367,7 +1079,16 @@ namespace
                          "-> pull FSM reset; the party stops holding a camp nobody is "
                          "dragging to", owner->GetName(), static_cast<uint32>(pull.phase),
                          pull.scriptedStage, pull.HasCamp() ? "set" : "none");
-                pull.Reset();
+                if (corpseRunEnabled)
+                {
+                    // The dead owner's recent route is the way back to the
+                    // entrance. Reset combat state, not that route.
+                    auto trail = std::move(pull.breadcrumbs);
+                    pull.Reset();
+                    pull.breadcrumbs = std::move(trail);
+                }
+                else
+                    pull.Reset();
             }
         }
 
@@ -467,6 +1188,14 @@ namespace
         in.blockedHoldMaxMs = DC_REZ_BLOCKED_HOLD_MAX_MS;
 
         plan.verdict = DcRezDecision::Decide(in, members);
+        if (mutate && !rezBlocked && CanStart(corpseRunEnabled, plan.verdict) &&
+            TryStartCorpseRun(bot, owner, run, players, now))
+        {
+            plan.verdict.outcome = DcRezDecision::Outcome::Hold;
+            plan.verdict.reason = DcRezDecision::Reason::NoRezzerInFight;
+            plan.corpseRunMovement = true;
+            return plan;
+        }
 
         // Advance the floor's clocks from the verdict we just got. They can only be
         // stamped after the fact — whether a rezzer is left is precisely what the
@@ -566,14 +1295,9 @@ namespace
     }
 }
 
-namespace DcRezRecovery
+namespace
 {
-    bool Enabled(Player* bot)
-    {
-        return DcSettings::GetBool(bot, "PostCombatRez");
-    }
-
-    SpellInfo const* KnownResurrectSpell(Player const* p)
+    SpellInfo const* FindKnownResurrectSpell(Player const* p, bool ordinaryOnly)
     {
         if (!p)
             return nullptr;
@@ -596,12 +1320,17 @@ namespace DcRezRecovery
         static std::unordered_map<ObjectGuid::LowType, Scan> cache;
         constexpr uint32 CACHE_MS = 60000;
 
-        auto const firstOffCooldown = [p](std::vector<uint32> const& spellIds)
+        auto const firstOffCooldown = [p, ordinaryOnly](std::vector<uint32> const& spellIds)
             -> SpellInfo const*
         {
             for (uint32 spellId : spellIds)
                 if (!DcCooldown::Has(p, spellId))
-                    return sSpellMgr->GetSpellInfo(spellId);
+                {
+                    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+                    if (!ordinaryOnly || (p->HasSpell(spellId) && info &&
+                                         !info->RecoveryTime && !info->CategoryRecoveryTime))
+                        return info;
+                }
             return nullptr;
         };
 
@@ -639,6 +1368,365 @@ namespace DcRezRecovery
         cache[key] = std::move(scan);
         return ready;
     }
+}
+
+namespace DcCorpseRun
+{
+    void Tick()
+    {
+        if (!episodeCount.load(std::memory_order_relaxed))
+            return;
+        static uint32 lastTick = 0;
+        uint32 const now = getMSTime();
+        if (now - lastTick < 250)
+            return;
+        lastTick = now;
+
+        // World::Update has drained map updates before this hook. In
+        // particular, disabling an outdoor run owner does not touch that
+        // player's AI from an instance map thread.
+        static std::vector<std::shared_ptr<DcCorpseRunEpisode>> pending;
+        {
+            std::lock_guard lock(episodeIndexMutex);
+            pending.reserve(episodeIndex.size());
+            for (auto const& entry : episodeIndex)
+                pending.push_back(entry.second);
+        }
+        for (auto const& episode : pending)
+        {
+            auto& e = *episode;
+
+            Player* owner = ObjectAccessor::FindConnectedPlayer(e.owner);
+            PlayerbotAI* ai = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
+            DcRunState* run = ai ? &DcRun::Of(ai) : nullptr;
+            bool const owns = run && run->enabled && run->corpseRun == episode;
+            Group* group = sGroupMgr->GetGroupByGUID(e.group.GetCounter());
+            Player* anchor = UpdateCorpseRun(group, owner,
+                owns && owner->GetGroup() == group ? run : nullptr, e, now);
+            if (e.phase == Phase::Resume)
+            {
+                run->corpseRun.reset();
+                UnpublishEpisode(e);
+                FinishPartyRestore(*run, ai);
+                continue;
+            }
+            if (e.phase != Phase::Abort)
+                continue;
+
+            Player* runner = ObjectAccessor::FindPlayer(e.runner);
+            if (runner && runner->isDead() && runner->HasPlayerFlag(PLAYER_FLAGS_GHOST) &&
+                !runner->IsBeingTeleported())
+                runner->StopMoving();
+            for (auto const& entry : e.nextMove)
+                if (Player* p = ObjectAccessor::FindPlayer(entry.first); InEpisodeMap(p, e) &&
+                    p->GetMotionMaster()->GetCurrentMovementGeneratorType() == ESCORT_MOTION_TYPE)
+                    DcMovement::StopBot(p, DcMovement::Stop::Hold);
+
+            if (owns)
+            {
+                DcActionShared::DisableDungeonClear(ai, std::string("Corpse-run recovery stopped (") +
+                    ReasonName(e.abortReason) + ") \xe2\x80\x94 dungeon clear disabled. Type 'dc on' when ready to resume.",
+                    anchor);
+            }
+            else if (anchor)
+            {
+                // A user may have stopped the owner outdoors before the
+                // episode was collected. Give the original instance its
+                // cleanup even though the run context is already gone.
+                DcCombatPurge::ClearBars(anchor);
+                DcSocialQuarantine::ReleaseAll(anchor);
+            }
+            UnpublishEpisode(e);
+        }
+        pending.clear();
+    }
+
+    Status Inspect(Player* bot)
+    {
+        auto episode = FindEpisode(bot);
+        if (!episode || (!InEpisodeMap(bot, *episode) && bot->GetGUID() != episode->runner))
+            return {};
+        std::lock_guard lock(episode->mutex);
+        bool const active = Active(episode->phase);
+        return {active, active || episode->phase == Phase::Abort, episode->map, episode->instance,
+                active ? PhaseName(episode->phase) : nullptr};
+    }
+
+    bool OwnsDeath(Player* bot)
+    {
+        return bot && bot->isDead() && Inspect(bot).involved;
+    }
+
+    bool WaitForAdmission(Player* bot)
+    {
+        if (!bot || !bot->isDead())
+            return false;
+        Player* owner = DcLeaderSignal::FindRunOwner(bot);
+        if (!owner || !bot->GetMap()->IsNonRaidDungeon() ||
+            !DcSettings::GetBool(owner->GetGUID(), "CorpseRunRecovery") ||
+            !DcSettings::GetBool(owner->GetGUID(), "PostCombatRez"))
+            return false;
+        auto const verdict = DcRezRecovery::Evaluate(bot).verdict;
+        return verdict.outcome == DcRezDecision::Outcome::Hold &&
+               (verdict.reason == DcRezDecision::Reason::NoRezzerInFight ||
+                verdict.reason == DcRezDecision::Reason::NoRezzer);
+    }
+
+    bool CanRelease(Player* bot)
+    {
+        auto episode = FindEpisode(bot);
+        if (!episode || !bot->isDead() || bot->GetGUID() != episode->runner ||
+            bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) || !InEpisodeMap(bot, *episode))
+            return false;
+        std::lock_guard lock(episode->mutex);
+        return episode->phase == Phase::Release && !episode->released && !episode->paused && !episode->engaged;
+    }
+
+    bool Release(Player* bot)
+    {
+        auto episode = FindEpisode(bot);
+        if (!episode || !CanRelease(bot))
+            return false;
+        std::unique_lock lock(episode->mutex);
+        if (bot->HasPreventResurectionAura())
+            return true;
+        // The world snapshot can precede a final death or new aggro on this
+        // map. Recheck live members on the runner's map thread before releasing.
+        bool survivor = false;
+        bool engaged = false;
+        if (Group* group = bot->GetGroup(); group && group->GetGUID() == episode->group)
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* p = ref->GetSource(); InEpisodeMap(p, *episode) && p->IsAlive())
+                {
+                    survivor |= GET_PLAYERBOT_AI(p) != nullptr;
+                    engaged |= p->IsInCombat() || DcCombatFlag::IsEngaged(p);
+                }
+        if (ReleaseAdmission(survivor, engaged) != Reason::Eligible)
+            return true;
+        // Use core's release operation without PB's master gate or repair.
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+        WorldPacket packet(CMSG_REPOP_REQUEST);
+        packet << uint8(0);
+        lock.unlock(); // the opcode can synchronously call module hooks
+        bot->GetSession()->HandleRepopRequestOpcode(packet);
+        lock.lock();
+        episode->released = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) && bot->HasCorpse() &&
+                            bot->GetCorpseLocation().GetMapId() == episode->map;
+        if (bot->IsAlive())
+            episode->wrongInstance = true; // e.g. core's inaccessible graveyard handling
+        return true;
+    }
+
+    bool WalkGhost(Player* bot)
+    {
+        auto episode = FindEpisode(bot);
+        if (!episode)
+            return false;
+        if (InEpisodeMap(bot, *episode))
+        {
+            if (CanRelease(bot))
+                return Release(bot);
+            return true;
+        }
+        if (bot->GetGUID() != episode->runner)
+            return false;
+
+        std::unique_lock lock(episode->mutex);
+        uint32 const now = getMSTime();
+        if (bot->IsBeingTeleported() || !bot->IsInWorld())
+            return true;
+        if (episode->phase != Phase::GhostWalk || episode->paused || episode->engaged)
+        {
+            if (bot->isMoving())
+                bot->StopMoving();
+            return true;
+        }
+        if (bot->GetMap()->IsDungeon() || !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) ||
+            !bot->HasCorpse() || bot->GetCorpseLocation().GetMapId() != episode->map)
+        {
+            episode->wrongInstance = true;
+            return true;
+        }
+
+        if (!episode->portal)
+            episode->portal = FindPortal(bot, episode->map);
+        AreaTrigger const* portal = sObjectMgr->GetAreaTrigger(episode->portal);
+        if (!portal)
+        {
+            episode->invalidPortal = true;
+            return true;
+        }
+
+        if (bot->IsInAreaTriggerRadius(portal))
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->StopMoving();
+            WorldPacket packet(CMSG_AREATRIGGER);
+            packet << episode->portal;
+            lock.unlock(); // the opcode can synchronously call module hooks
+            bot->GetSession()->HandleAreaTriggerOpcode(packet);
+            lock.lock();
+            episode->portalEntered = bot->IsBeingTeleported() || InEpisodeMap(bot, *episode);
+            // Core can revive outside an entrance that it refuses to admit.
+            // Do not approach a second portal or use a stock resurrection fallback.
+            if (!episode->portalEntered && bot->IsAlive())
+                episode->wrongInstance = true;
+            return true;
+        }
+
+        auto const [it, fresh] = episode->nextMove.try_emplace(bot->GetGUID(), now);
+        if ((fresh || getMSTimeDiff(it->second, now) >= 1000) && bot->movespline->Finalized())
+        {
+            it->second = now;
+            auto waypoint = episode->portalWaypoint;
+            bool const useDeadminesApproach = DcDeadminesGhostApproach::Applies(episode->portal, portal->map, episode->map);
+            lock.unlock();
+            WalkPortalLeg(bot, *portal, useDeadminesApproach, waypoint);
+            lock.lock();
+            episode->portalWaypoint = waypoint;
+        }
+        return true;
+    }
+
+    bool MoveSurvivor(Player* bot)
+    {
+        auto episode = FindEpisode(bot);
+        if (!episode || !InEpisodeMap(bot, *episode) || !bot->IsAlive())
+            return false;
+
+        std::unique_lock lock(episode->mutex);
+        uint32 const now = getMSTime();
+        bool const meeting = episode->phase == Phase::Meet;
+        bool const rezzer = bot->GetGUID() == episode->runner;
+        bool const rezzerWalking = meeting && rezzer && episode->meetFallback.rezzerApproaches;
+        bool const fallback = episode->meetFallback.rezzerApproaches;
+        if (!Active(episode->phase) || episode->paused || episode->engaged || bot->IsInCombat() ||
+            (episode->phase == Phase::Rez && rezzer))
+            return false; // combat behavior retains ownership
+
+        auto hold = [&]()
+        {
+            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+            return true;
+        };
+        if (episode->phase < Phase::Meet)
+            return hold();
+        Player* runner = ObjectAccessor::FindPlayer(episode->runner);
+        if (!InEpisodeMap(runner, *episode) || !runner->IsAlive())
+            return hold();
+
+        Player* target = runner;
+        ObjectGuid meetCandidate;
+        if (meeting)
+        {
+            if (!rezzer)
+            {
+                auto const progress = episode->meetProgress.find(bot->GetGUID());
+                if (fallback && (progress == episode->meetProgress.end() ||
+                                      progress->second.member.Holds(fallback)))
+                    return hold();
+            }
+            else
+            {
+                if (!fallback)
+                    return hold();
+
+                // Let this bounded window finish before waiting for rallied
+                // survivors to catch up. Once met they follow instead of
+                // becoming targets again if the rezzer walks away from them.
+                if (DcMovement::OwnsRunningEscort(bot))
+                    return true;
+                auto returnToSurvivors = [&]()
+                {
+                    hold();
+                    episode->meetFallback.ReturnToSurvivors(now);
+                    episode->meetRejected.clear();
+                    episode->meetPinned.reset();
+                    episode->meetProgress.clear();
+                    return true;
+                };
+                if (episode->meetFallback.CatchUpExpired(episode->meetGroupCaughtUp, now))
+                    return returnToSurvivors();
+                if (!episode->meetGroupCaughtUp)
+                    return hold();
+                if (episode->meetCandidates.empty())
+                    return hold();
+
+                auto const chosen = SelectMeetCandidate<ObjectGuid>(episode->meetCandidates, episode->meetRejected,
+                                                                    episode->meetPinned);
+                if (!chosen || episode->meetRejected.size() >= MAXRAIDSIZE)
+                    return returnToSurvivors();
+
+                meetCandidate = chosen->id;
+                episode->meetPinned = meetCandidate;
+                target = ObjectAccessor::FindPlayer(meetCandidate);
+                if (!InEpisodeMap(target, *episode) || !target->IsAlive())
+                {
+                    episode->meetPinned.reset();
+                    episode->meetRejected.push_back(meetCandidate);
+                    return hold();
+                }
+                if (Near(bot, target, MeetRadius))
+                    return hold();
+            }
+        }
+        if (episode->phase == Phase::Escort && bot == runner)
+        {
+            if (!episode->escortReady)
+                return hold();
+            target = ObjectAccessor::FindPlayer(episode->escortCorpse);
+            if (!InEpisodeMap(target, *episode) || !target->isDead())
+                return hold();
+            if (Near(bot, target, BodyRadius))
+                return hold();
+        }
+        else if (!rezzer && Near(bot, runner, meeting && !fallback ? MeetRadius : MeetRadius / 2))
+        {
+            hold();
+            return episode->phase != Phase::Rez; // yield to food, drink and buffs in the rez leg
+        }
+
+        if (!bot->movespline->Finalized() &&
+            bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == ESCORT_MOTION_TYPE)
+            return true;
+        auto const [it, fresh] = episode->nextMove.try_emplace(bot->GetGUID(), now);
+        if (!fresh && now - it->second < 1000)
+            return rezzerWalking;
+        it->second = now;
+        Position const destination = target->GetPosition();
+        lock.unlock();
+        auto leg = rezzerWalking ? WalkLongSurvivorLeg(bot, destination, 28.0f, true)
+                                 : WalkTrailLeg(bot, destination, episode->trail);
+        lock.lock();
+        if (meeting && !rezzer && !fallback)
+            if (auto it = episode->meetProgress.find(bot->GetGUID()); it != episode->meetProgress.end())
+            {
+                it->second.completeLegEnd = leg.completeLegEnd;
+                it->second.trailStep = leg.trailStep;
+            }
+        if (rezzerWalking && !leg.launched)
+        {
+            episode->meetPinned.reset();
+            episode->meetRejected.push_back(meetCandidate);
+            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+            return true; // try the next unmet survivor on the following evaluation
+        }
+        return leg.launched;
+    }
+}
+
+namespace DcRezRecovery
+{
+    bool Enabled(Player* bot)
+    {
+        return DcSettings::GetBool(bot, "PostCombatRez");
+    }
+
+    SpellInfo const* KnownResurrectSpell(Player const* p)
+    {
+        return FindKnownResurrectSpell(p, false);
+    }
 
     Plan Evaluate(Player* bot)
     {
@@ -647,7 +1735,11 @@ namespace DcRezRecovery
 
     bool IsPending(Player* leaderTank)
     {
-        if (!leaderTank || !Enabled(leaderTank))
+        if (!leaderTank)
+            return false;
+        if (DcCorpseRun::Inspect(leaderTank).involved)
+            return true;
+        if (!Enabled(leaderTank))
             return false;
         PlayerbotAI* ai = GET_PLAYERBOT_AI(leaderTank);
         if (!ai)

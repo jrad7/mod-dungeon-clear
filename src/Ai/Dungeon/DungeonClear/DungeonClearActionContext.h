@@ -86,6 +86,12 @@ public:
         // is off or the bot is outside an instance. Last-registration-wins, so
         // this replaces the playerbots creator for every bot of this class.
         creators["auto release"] = &DungeonClearActionContext::auto_release;
+        creators["find corpse"] = &DungeonClearActionContext::find_corpse;
+        creators["spirit healer"] = &DungeonClearActionContext::guard_corpse<SpiritHealerAction>;
+        creators["revive from corpse"] = &DungeonClearActionContext::guard_corpse<ReviveFromCorpseAction>;
+        creators["repop"] = &DungeonClearActionContext::guard_corpse<RepopAction>;
+        creators["release"] = &DungeonClearActionContext::guard_corpse<ReleaseSpiritAction>;
+        creators["self resurrect"] = &DungeonClearActionContext::guard_corpse<SelfResurrectAction>;
     }
 
 private:
@@ -143,6 +149,9 @@ private:
 
     static Action* better_loot_roll(PlayerbotAI* ai) { return new DungeonClearBetterLootRollAction(ai); }
     static Action* auto_release(PlayerbotAI* ai) { return new DungeonClearStayDeadAction(ai); }
+    static Action* find_corpse(PlayerbotAI* ai) { return new DcFindCorpseAction(ai); }
+    template <class Base>
+    static Action* guard_corpse(PlayerbotAI* ai) { return new DcGuardCorpseAction<Base>(ai); }
 };
 
 #endif

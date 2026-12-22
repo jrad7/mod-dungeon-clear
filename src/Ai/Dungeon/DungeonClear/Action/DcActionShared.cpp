@@ -267,8 +267,19 @@ namespace DcActionShared
 
     void DisableDungeonClear(PlayerbotAI* botAI, std::string const& reason)
     {
+        Player* bot = botAI->GetBot();
+        // A manual stop during the ghost walk may come from the outdoor
+        // owner. The episode's world-tick collector will clean its instance.
+        bool const outdoorRunner = bot && DcRun::Of(botAI).corpseRun &&
+                                   (!bot->IsInWorld() || !bot->GetMap()->IsDungeon());
+        DisableDungeonClear(botAI, reason, outdoorRunner ? nullptr : bot);
+    }
+
+    void DisableDungeonClear(PlayerbotAI* botAI, std::string const& reason, Player* instanceMember)
+    {
         AiObjectContext* ctx = botAI->GetAiObjectContext();
         Player* bot = botAI->GetBot();
+        bool const corpseRunEnded = DcRun::Of(ctx).corpseRun != nullptr;
         // One reset clears the whole run-level state — enabled flag, the pause
         // cluster (paused / reason / auto-paused door), the selected-boss override,
         // and the two leader-fight latches (leader-combat-since / party-engaged) —
@@ -276,20 +287,21 @@ namespace DcActionShared
         // are deliberately separate (their pre-run lifetime differs).
         DcRun::Of(ctx).Reset();
         if (bot)
-        {
             DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
+        if (instanceMember)
+        {
             // Post-purge target bars are the other piece of run state kept OUTSIDE
             // the bot — keyed by instance id, which the server reuses — so a bar
             // left standing would silently follow the next run into the same
             // instance and hide a legitimate target from it. See DcCombatPurge.h.
-            DcCombatPurge::ClearBars(bot);
+            DcCombatPurge::ClearBars(instanceMember);
             // Hand the room back. The social quarantine is the one piece of run
             // state that lives OUTSIDE the bot — it is stored as react state on the
             // creatures themselves — so a reset that only clears context values
             // would leave a wing of the instance permanently unable to call for
             // help behind a party that has stopped clearing it. See
             // DcSocialQuarantine.h.
-            DcSocialQuarantine::ReleaseAll(bot);
+            DcSocialQuarantine::ReleaseAll(instanceMember);
         }
         ctx->GetValue<ObjectGuid>(DcKey::EngageTrashTarget)->Set(ObjectGuid::Empty);
         ctx->GetValue<std::string&>(DcKey::StallReason)->Get().clear();
@@ -336,11 +348,14 @@ namespace DcActionShared
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                     if (Player* member = ref->GetSource(); member && member != bot &&
-                                                           member->GetMapId() == bot->GetMapId())
+                                                           instanceMember && member->GetMap() == instanceMember->GetMap())
                         unboost(member);
         }
         DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + reason);
-        botAI->DoSpecificAction("dc status", Event(), true);
+        if (corpseRunEnded)
+            DcStatusPublisher::PushStatus(botAI, /*notifyObserver=*/ true);
+        else
+            botAI->DoSpecificAction("dc status", Event(), true);
 
         // Run-end observer for the `.dc test` harness — cheap GUID compare,
         // no-op unless this leader is the monitored test run's tank.

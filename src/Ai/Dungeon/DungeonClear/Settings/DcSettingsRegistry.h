@@ -218,6 +218,7 @@ inline constexpr DcSettingDef kDcSettings[] =
     { "WaitAtBoss",             DcType::Bool,   0,   0,   1,  true  },
 
     { "PreventBotRelease",     DcType::Bool,   1,   0,   1,  true  },
+    { "CorpseRunRecovery",      DcType::Bool,   0,   0,   1,  true  },
 
     // Diagnostics: record every boss-approach decision (the pure DecideApproach
     // observation + verdict) to a JSONL capture file for the offline replay

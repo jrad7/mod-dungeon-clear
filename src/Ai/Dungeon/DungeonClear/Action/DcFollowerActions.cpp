@@ -2255,6 +2255,8 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
     // tick): confirm this bot is still the elected rezzer and resolve the
     // target member kernel-index -> GUID -> Player at execution time.
     DcRezRecovery::Plan const plan = DcRezRecovery::Evaluate(bot);
+    if (plan.corpseRunMovement)
+        return DcCorpseRun::MoveSurvivor(bot);
     // PairedTargetFor resolves the corpse THIS bot is assigned: the single
     // election's target everywhere, or this bot's parallel pair on a raid run
     // (each paired rezzer walks to its own body). Empty = not a rezzer.
@@ -2275,7 +2277,8 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
             rezAction = known->SpellName[0];
 
     Player* target = ObjectAccessor::FindPlayer(targetGuid);
-    if (!target || !target->isDead() || target->GetMapId() != bot->GetMapId())
+    if (!target || !target->isDead() || target->GetMapId() != bot->GetMapId() ||
+        (plan.corpseRunRez && target->GetMap() != bot->GetMap()))
         return false;  // vanished between trigger and action — re-elect next tick
 
     // FINISH THE REZ WE ALREADY LANDED.
@@ -2296,6 +2299,8 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
     // ours, and we are already standing here every tick waiting on it.
     if (target->isResurrectRequestedBy(bot->GetGUID()))
     {
+        if (plan.corpseRunRez && !GET_PLAYERBOT_AI(target))
+            return false; // the human accepts their own resurrection offer
         LOG_INFO("playerbots.dungeonclear",
                  "[DC:{}] rez party: {} has our resurrect offer standing — accepting it "
                  "for them (a bot has no client to answer the prompt)",
