@@ -188,6 +188,15 @@ namespace
         return stage && stage->bodyPull;
     }
 
+    // The gated row that guards `pack`: the latched stage when it has a gate, else the row the
+    // pack belongs to, so a pull no stage has latched (after an abandon, `dc skip`) is held too.
+    ScriptedPullStage const* PatrolGateStage(Player* bot, DcPullContext const& pull, Unit const* pack)
+    {
+        ScriptedPullStage const* const latched =
+            pull.scriptedStage >= 0 ? ScriptedPullRegistry::Find(bot->GetMapId(), pull.scriptedStage) : nullptr;
+        return latched && latched->gateBossEntry ? latched : ScriptedPullRegistry::GatedStageOf(pack);
+    }
+
     uint32 DcPullLegTimeoutMs(DcPullContext const& pull, float legDist)
     {
         // A SCRIPTED PULL's legs are authored, not emergent, and they are long by
@@ -810,6 +819,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 return true;
             }
 
+            // A gated pack no row has latched (a dynamic pull, or a stage that gave it up)
+            // waits for its boss like a latched one.
+            if (ScriptedPullStage const* const gated = ScriptedPullRegistry::GatedStageOf(trash))
+                if (HoldForPatrolGate(*gated, trash))
+                    return true;
+
             // Patrol-wait hold (decision == 3): the governor has the pull held at
             // commit range to let a patrol clear before committing. Halt and own the
             // tick — the blocking/room-trash engages already stood down for decision
@@ -1188,9 +1203,27 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 return false;
             }
 
+            // A gated stage waits for its boss at the hold point: the leg walks there, waits
+            // and steps back to it if he turns, and tags only once he is walking away. Read
+            // each tick; once the tag has landed the pack is already coming. A pack no stage
+            // has latched is held where it stands.
+            if (ScriptedPullStage const* const stage = PatrolGateStage(bot, pull, trash))
+            {
+                bool const tagged = pull.tagTarget == trash->GetGUID();
+                if (pull.scriptedStage >= 0 && stage->order == static_cast<uint32>(pull.scriptedStage))
+                {
+                    if (DriveGatedTagLeg(*stage, trash, tagged,
+                                         ScriptedPullArriveRadius(*stage, DC_PULL_CAMP_ARRIVE)))
+                        return true;
+                }
+                else if (!tagged && HoldForPatrolGate(*stage, trash))
+                    return true;
+            }
+
             // Tag-leg budget: the camp-to-target span, so a pull-back's long haul
             // out to the boss gets a proportionate watchdog (see DcPullLegTimeoutMs).
-            if ((now - since) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
+            // The wait for a gate boss does not count against it.
+            if (pull.PhaseElapsedMs(now) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
             {
                 // Stalled without aggro (e.g. the tag resisted and we never closed).
                 // Hand this pack to the normal walk-in engage so the run never hangs —
@@ -1256,7 +1289,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 {
                     Position const stand(stage->standX, stage->standY, stage->standZ);
                     float const toStand = bot->GetExactDist(&stand);
-                    if (toStand > DC_PULL_CAMP_ARRIVE)
+                    if (toStand > ScriptedPullArriveRadius(*stage, DC_PULL_CAMP_ARRIVE))
                     {
                         DC_PULL_TRACE("[DC:{}] scripted-pull: walking to the stand spot "
                                       "({:.1f}yd) before tagging", bot->GetName(), toStand);
@@ -1280,7 +1313,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     {
                         // Arrived. Latch it — the leg is done, and on a body-pull row
                         // the tank is about to leave the spot on purpose.
-                        pull.scriptedAtStandMs = now;
+                        pull.NoteAtStand(now);
                         DC_PULL_DEBUG("[DC:{}] scripted-pull: on the stand spot "
                                       "({:.1f}yd) -> taking the tag from here",
                                       bot->GetName(), toStand);
@@ -1608,10 +1641,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 // So on a scripted stage the clock starts when the tank REACHES the
                 // stand spot: the moment its next step is the walk-in, which is the
                 // same event the ordinary pull has always measured from.
-                uint32 const closingSince =
-                    (pull.scriptedStage >= 0 && pull.scriptedAtStandMs != 0)
-                        ? pull.scriptedAtStandMs
-                        : since;
+                bool const closingFromStand = pull.scriptedStage >= 0 && pull.scriptedAtStandMs != 0;
+                uint32 const closingSince = closingFromStand ? pull.scriptedAtStandMs : since;
 
                 // AND ON A SCRIPTED STAGE THE CREEP IS BOUNDED — the guard rail behind
                 // the clock. An ordinary pull may creep all the way to body contact
@@ -1628,7 +1659,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
 
                 tagStop = DungeonClearMath::PullTagStopDistance(
                     aggroRange, meleeReach,
-                    now > closingSince ? now - closingSince : 0,
+                    DcPatrolGateElapsed(now > closingSince ? now - closingSince : 0,
+                                        closingFromStand ? pull.GateHeldSinceStandMs(now)
+                                                         : pull.GateHeldMs(now)),
                     DC_PULL_TAG_CREEP_GRACE_MS, DC_PULL_TAG_CREEP_YARDS_PER_SEC,
                     creepFloor, forceTag);
             }
