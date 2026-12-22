@@ -72,6 +72,15 @@ namespace DcPullDecision
     // standing decision untouched). Total: every input combination yields a
     // verdict.
     PullVerdict DecidePull(PullObservation const& o);
+
+    // Replace only an ordinary walk-in, never a patrol approach/hold or an
+    // already-selected Advanced maneuver.
+    constexpr bool PromoteOverlappingWalkIn(PullVerdict baseline, bool crossesBystander,
+                                             bool campReachable, bool returnPathSafe, bool rangedTag)
+    {
+        return baseline == PullVerdict::Leeroy && crossesBystander &&
+               campReachable && returnPathSafe && rangedTag;
+    }
 }
 
 #endif  // _PLAYERBOT_DCPULLDECISION_H

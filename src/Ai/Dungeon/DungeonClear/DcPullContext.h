@@ -401,6 +401,10 @@ struct DcPullContext
                                                  // handed to the walk-in engage via
                                                  // abortTarget instead of re-pulled
 
+    // Camp selected for a ranged tag from the tank's current stand. It belongs
+    // to decisionTarget; do not recompute it via the generic camp fallback.
+    std::optional<Position> overlapCamp;
+
     // --- dynamic verdict (pull setting == 2) ------------------------------
     DcPullDecisionCode decision = DcPullDecisionCode::None;  // standing pull verdict
     ObjectGuid  decisionTarget;                  // pack the verdict applies to
@@ -481,6 +485,7 @@ struct DcPullContext
     // and idempotent: safe to call on every tick the stand-down holds.
     void ClearDynamicVerdict()
     {
+        overlapCamp.reset();
         decision        = DcPullDecisionCode::None;
         decisionTarget  = ObjectGuid::Empty;
         decisionSince   = 0;
@@ -530,6 +535,8 @@ struct DcPullContext
         // the graceful release delay (a safety release is always immediate).
         if (phase == DcPullPhase::Idle || phase == DcPullPhase::Engage)
             partyReleased = false;
+        if (p == DcPullPhase::Idle)
+            overlapCamp.reset();
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(p), nowMs);
         phase = p;
         phaseSince = nowMs;

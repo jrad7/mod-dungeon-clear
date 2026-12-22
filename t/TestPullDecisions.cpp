@@ -215,6 +215,23 @@ TEST(DcPullDecision, PlainLeeroy)
     EXPECT_EQ(DecidePull(o), PullVerdict::Leeroy);
 }
 
+TEST(DcPullDecision, ReachableOverlapPromotesOnlyOrdinaryWalkIn)
+{
+    using DcPullDecision::PromoteOverlappingWalkIn;
+    EXPECT_TRUE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, true, true));
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, false, true, true, true));
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::ApproachAsLeeroy, true, true, true, true));
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::PatrolWaitHold, true, true, true, true));
+}
+
+TEST(DcPullDecision, OverlapCannotPromoteWithoutSafeRangedReturn)
+{
+    using DcPullDecision::PromoteOverlappingWalkIn;
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, false, true, true));
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, false, true));
+    EXPECT_FALSE(PromoteOverlappingWalkIn(PullVerdict::Leeroy, true, true, true, false));
+}
+
 TEST(DcPullDecision, PlainAdvancedWithPatrolWaitOff)
 {
     PullObservation o = Base();

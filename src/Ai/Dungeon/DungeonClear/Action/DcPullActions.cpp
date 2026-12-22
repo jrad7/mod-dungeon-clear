@@ -663,6 +663,14 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
     DcPullPhase const phase = pull.phase;
     DcLatchRoomCampFight(bot, context, pull);
 
+    auto abortOverlapTag = [&](char const* reason)
+    {
+        DC_PULL_INFO("[DC:{}] overlap ranged pull: {} -> normal engage", bot->GetName(), reason);
+        pull.abortTarget = pull.decisionTarget;
+        DcSetPullPhase(context, DcPullPhase::Idle);
+        return false;
+    };
+
     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
 
     // SOCIAL QUARANTINE upkeep. The advance rung does the same thing, and between
@@ -849,6 +857,13 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             float const commitRange =
                 DcEngageGeometry::PullCommitRange(bot, trash, DC_PULL_START_RANGE);
 
+            if (pull.overlapCamp &&
+                (trash->GetGUID() != pull.decisionTarget ||
+                 trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT) ||
+                 !DcPullPlanner::CanRangedTag(botAI, trash) ||
+                 !DcPullPlanner::OverlapReturnPathSafe(bot, trash, *pull.overlapCamp)))
+                return abortOverlapTag("stand no longer safe");
+
             // ROOM CLEAR: WALK UP SQUARE IN FRONT OF THE PACK, PULL IT STRAIGHT BACK.
             //
             // Closing on the pack from wherever the tank stands and committing at
@@ -891,7 +906,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     return true;
                 }
             }
-            if (toTrash > commitRange && !roomLane)
+            if (toTrash > commitRange && !roomLane && !pull.overlapCamp)
             {
                 // Room-wide-aggro pre-clear (RoomAggroRegistry): the pull is aimed
                 // at a ROOM mob near a flagged boss, not a corridor pack. Yielding
@@ -1054,7 +1069,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             float clearance = 0.0f;
             float drag = 0.0f;
             std::optional<Position> camped;
-            if (roomLane)
+            if (pull.overlapCamp)
+                camped = pull.overlapCamp;
+            else if (roomLane)
             {
                 // The lane's camp, straight back from where the tank stands.
                 camped = pull.laneCamp;
@@ -1095,10 +1112,20 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // other witness), so without StopBot(Hold) the tank keeps gliding
             // forward past the commit spot and the camp is stamped behind a
             // position it's already leaving — the old overshoot / wrong-target pull.
-            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+            DcMovement::StopBot(bot, pull.overlapCamp ? DcMovement::Stop::HardPin : DcMovement::Stop::Hold);
+            if (pull.overlapCamp)
+                DcMovement::ClearMovementWait(bot);
             // Square up on the pack for the dwell at the commit spot.
             DcFaceIfNeeded(bot, trash);
             DcSetPullPhase(context, DcPullPhase::Forming);
+            if (pull.overlapCamp)
+            {
+                DC_PULL_INFO("[DC:{}] overlap ranged pull: target {} at {:.1f}yd | camp "
+                             "({:.1f},{:.1f},{:.1f}) -> forming, waiting for party",
+                             bot->GetName(), trash->GetGUID().ToString(), toTrash,
+                             camp.GetPositionX(), camp.GetPositionY(), camp.GetPositionZ());
+                return true;
+            }
             // clearance == -1 means no other pack is anywhere near the camp.
             float const clrDisp =
                 clearance >= std::numeric_limits<float>::max() ? -1.0f : clearance;
@@ -1150,6 +1177,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                               "({}/{} ms)", bot->GetName(), now - since, setTimeoutMs);
                 return true;
             }
+            if (pull.overlapCamp && !partySet)
+                return abortOverlapTag("camp timed out");
             // SCRIPTED: drop anything still driving the tank before the tag leg
             // starts. The route rungs stand down once the phase leaves Idle, but
             // that cannot un-launch a spline issued on the very tick the pull
@@ -1196,6 +1225,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 // Hand this pack to the normal walk-in engage so the run never hangs —
                 // which means unlatching a scripted stage too, or "so the run never
                 // hangs" is exactly what it stops doing (see AbandonScriptedStage).
+                if (pull.overlapCamp)
+                    return abortOverlapTag("tag timed out");
                 pull.abortTarget = trash->GetGUID();
                 AbandonScriptedStage(pull);
                 DcSetPullPhase(context, DcPullPhase::Idle);
@@ -1465,6 +1496,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                                                       : std::nullopt;
 
             ObjectGuid const lastPull = pull.tagTarget;
+            if (pull.overlapCamp &&
+                (trash->GetGUID() != pull.decisionTarget ||
+                 (lastPull != trash->GetGUID() &&
+                  (trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT) ||
+                   !DcPullPlanner::OverlapReturnPathSafe(bot, trash, camp)))))
+                return abortOverlapTag("return no longer safe");
             if (DC_TRY_PULL_SPELL)
             {
                 if (auto const& pick = opener)
@@ -1550,6 +1587,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     // re-enter and cast once within range and line of sight.
                 }
             }
+
+            // A promoted pull relies on tagging from this stand, not walking
+            // into the very aggro crossing that caused the promotion.
+            if (pull.overlapCamp)
+                return abortOverlapTag("ranged tag unavailable");
 
             // No ranged option (or out of range/LOS / cast failed): body-tag by
             // proximity. CRUCIAL: walk only to the EDGE of the pack's aggro bubble
