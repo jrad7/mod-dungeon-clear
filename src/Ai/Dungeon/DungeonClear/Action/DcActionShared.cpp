@@ -852,7 +852,8 @@ bool DcMovementAction::DcMoveTo(uint32 mapId, float x, float y, float z, bool id
 
 bool DcMovementAction::FindStandoffPoint(Map* map, Position const& center, float ringRadius,
                                          float maxRadius, float& x, float& y, float& z,
-                                         Position const* leashCenter, float leashRadius)
+                                         Position const* leashCenter, float leashRadius,
+                                         std::function<bool(Movement::PointsArray const&)> const& admit)
 {
     if (!map)
         return false;
@@ -901,7 +902,7 @@ bool DcMovementAction::FindStandoffPoint(Map* map, Position const& center, float
 
         PathGenerator gen(bot);
         gen.CalculatePath(snap.x, snap.y, snap.z, /*forceDest*/ false);
-        if (gen.GetPathType() != PATHFIND_NORMAL)
+        if (gen.GetPathType() != PATHFIND_NORMAL || (admit && !admit(gen.GetPath())))
             continue;
 
         x = snap.x;

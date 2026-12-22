@@ -16,8 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include "CellImpl.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFormation.h"
 #include "GameObject.h"
 #include "Group.h"
@@ -43,6 +46,8 @@
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcHealRoute.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
@@ -1671,6 +1676,63 @@ bool DungeonClearRegroupCombatAction::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+    // One snapshot per reposition, shared by the ring and the close-on-target
+    // fallback. A detour outside the search area expands it, not every probe.
+    struct HealRouteCheck
+    {
+        Player* healer;
+        float ringExtent;
+        float scanned = 0.0f;
+        std::vector<Creature*> idle;
+
+        bool operator()(Movement::PointsArray const& path)
+        {
+            if (!healer->GetMap()->IsNonRaidDungeon())
+                return true;
+            if (path.size() < 2)
+                return false;
+
+            float extent = ringExtent;
+            for (auto const& p : path)
+                extent = std::max(extent, healer->GetExactDist2d(p.x, p.y));
+            if (extent > scanned)
+            {
+                scanned = extent;
+                auto bystander = [&](Creature* c)
+                {
+                    return c->IsAlive() && !c->IsInCombat() && !c->IsEngaged() && !c->IsInEvadeMode() &&
+                           !c->IsCritter() && !c->IsTotem() && !c->IsCivilian() && !c->IsTrigger() &&
+                           !c->IsCombatDisallowed() && !c->IsImmuneToPC() && c->HasReactState(REACT_AGGRESSIVE) &&
+                           !c->IsNeutralToAll() && !DcEngageGeometry::IsDisplayedDead(c) && c->IsHostileTo(healer);
+                };
+                idle.clear();
+                Acore::CreatureListSearcher<decltype(bystander)> searcher(healer, idle, bystander);
+                Cell::VisitObjects(healer, searcher, extent + healer->GetMap()->GetVisibilityRange());
+            }
+
+            for (Creature* c : idle)
+            {
+                // Use the creature's actual notice range, not the tank's padded
+                // pull-avoidance margin. An unnecessary refusal can cost a heal.
+                float const radius = c->GetAggroRange(healer) + c->m_CombatDistance;
+                float const zLimit = c->CanFly() ? radius : CREATURE_Z_ATTACK_RANGE + c->m_CombatDistance +
+                    c->GetObjectSize() + healer->GetObjectSize();
+                auto visible = [&](G3D::Vector3 const& p)
+                {
+                    // IsWithinLOS adds the observer's height at both ends.
+                    return c->IsWithinLOS(p.x, p.y, p.z + healer->GetCollisionHeight() - c->GetCollisionHeight());
+                };
+                if (DcHealRoute::EntersAggro(path, {c->GetPositionX(), c->GetPositionY(), c->GetPositionZ()},
+                                             radius, zLimit, c->GetSightRange(healer) + healer->GetObjectSize(), visible))
+                    return false;
+            }
+            return true;
+        }
+    };
+}
+
 bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
 {
     // The elected rezzer is usually the healer (the election prefers healers), and
@@ -1717,9 +1779,10 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
             : 0.0f;
     Position const* const leash = leashRadius > 0.0f ? &camp : nullptr;
 
+    HealRouteCheck route{bot, bot->GetExactDist2d(target) + healRange, 0.0f, {}};
     float dx = 0.0f, dy = 0.0f, dz = 0.0f;
-    bool const haveDest =
-        FindStandoffPoint(map, targetPos, standoff, healRange, dx, dy, dz, leash, leashRadius);
+    bool const haveDest = FindStandoffPoint(map, targetPos, standoff, healRange, dx, dy, dz,
+                                             leash, leashRadius, std::ref(route));
 
     // Fallback: no sampled point validated (tight geometry, snap misses). Close on
     // the target — rounding corners is what regains LOS — stopping 5yd short, at
@@ -1757,6 +1820,41 @@ bool DungeonClearHealRepositionAction::Execute(Event /*event*/)
                           bot->GetName(), leashRadius, target->GetGUID().ToString(),
                           bot->GetExactDist2d(target));
             return false;
+        }
+
+        // Probe the actual shortened destination: the last five yards to the
+        // patient aren't part of this move, and the route to it can differ.
+        if (map->IsNonRaidDungeon())
+        {
+            PathGenerator gen(bot);
+            if (!gen.CalculatePath(dx, dy, dz, /*forceDest*/ false) || gen.GetPathType() != PATHFIND_NORMAL)
+                return false;
+            if (!route(gen.GetPath()))
+            {
+                G3D::Vector3 const patient(targetPos.GetPositionX(), targetPos.GetPositionY(), targetPos.GetPositionZ());
+                DcHazard::LiveSet const live = DcHazard::Sample(bot);
+                auto const stop = DcHealRoute::EarlierStop(gen.GetPath(), patient, healRange, [&](auto const& p)
+                {
+                    return (!leash || HealLeashRegistry::WithinLeash(camp.GetPositionX(), camp.GetPositionY(),
+                                                                     leashRadius, p.x, p.y)) &&
+                           !DcHazard::PointIsHot(live, p.x, p.y, p.z) &&
+                           map->isInLineOfSight(p.x, p.y, p.z + bot->GetCollisionHeight(),
+                                                patient.x, patient.y, patient.z + target->GetCollisionHeight(),
+                                                bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                                VMAP::ModelIgnoreFlags::Nothing);
+                });
+                if (!stop)
+                    return false;
+
+                // Don't assume the pathfinder takes the same way to the intermediate stop.
+                PathGenerator shorter(bot);
+                if (!shorter.CalculatePath(stop->x, stop->y, stop->z, /*forceDest*/ false) ||
+                    shorter.GetPathType() != PATHFIND_NORMAL || !route(shorter.GetPath()))
+                    return false;
+                dx = stop->x;
+                dy = stop->y;
+                dz = stop->z;
+            }
         }
     }
 
