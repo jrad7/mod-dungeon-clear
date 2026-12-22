@@ -289,9 +289,10 @@ struct EventStep
     // creature of the entry remains. (Distinct from the room-aggro entry-0 mode,
     // which targets the room-trash value rather than a fixed entry.)
     bool   engage{false};
+    bool   summonsOnly{false}; // KillCreature: ignore static spawns sharing the wave entry
 
     // KillCreature(engage) only. Bar this step from the COMBAT-side stealth-breaker
-    // (DungeonEventExecutor::ActiveEngageStep's `anyStep` fallback, which arms
+    // (DungeonEventExecutor::ObjectiveEngageStep's fallback, which arms
     // DungeonClearObjectiveEngageCombatTrigger from the event's FIRST engage step
     // even while an earlier step is still active).
     //
@@ -966,6 +967,8 @@ public:
     // EventStep::engage.
     EventBuilder& KillCreatureEngage(uint32 creatureEntry, uint32 count = 1,
                                      float searchRadius = 0.0f);
+    // Limit the preceding KillCreature step's gate and seek to summons.
+    EventBuilder& SummonsOnly();
     // Bar the LAST-added engage step from the combat-side stealth-breaker's
     // "arm from any engage step" fallback. Chain it right after the step:
     //   .KillCreatureEngage(boss, 1, 130).EngageOnlyWhenActive()

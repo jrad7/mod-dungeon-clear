@@ -502,8 +502,8 @@ private:
 // victim and the run wedges "in combat, nothing to hit". The non-combat objective
 // driver (DcObjectiveArriveAction's engage branch) cannot run then — combat owns
 // the engine — so this fires it from the combat side. Active only when: DC leader
-// on a live/unpaused run, in combat, an active KillCreature-ENGAGE objective step
-// (DungeonEventExecutor::ActiveEngageStep), AND a live creature of that step's
+// on a live/unpaused run, in combat, with a KillCreature-ENGAGE objective step
+// selected by DungeonEventExecutor::ObjectiveEngageStep, and a live creature of that step's
 // entry sits nearby, REACHABLE, but this bot canNOT see/detect it — the exact
 // stealthed-sapper deadlock signature. Drives DcObjectiveEngageCombatAction, which
 // walks the tank onto the assassin by ENTRY and Attacks it (breaking stealth on the
