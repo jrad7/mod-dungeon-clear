@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 
 #include "Config.h"
@@ -24,11 +25,10 @@
 namespace
 {
     // Per-run override store, keyed by the run's leader-tank GUID. Values are
-    // stored as doubles already clamped/normalised by SetOverride. Accessed only
-    // from the map thread (config reads during the AI tick, and the addon hook's
-    // OnPlayerBeforeSendChatMessage, both run there), so no lock is needed — and
-    // the worker-thread centering path never reaches here because its keys are
-    // server-only (see GetRaw).
+    // stored as doubles already clamped/normalised by SetOverride. Independent
+    // instance map threads and world/chat hooks share this store. Server-only
+    // reads skip it, and the lock never spans config resolution or logging.
+    std::shared_mutex g_overrideMutex;
     std::unordered_map<ObjectGuid, std::unordered_map<std::string, double>> g_overrides;
 
     std::string FullKey(char const* keySuffix)
@@ -309,6 +309,7 @@ namespace
     {
         if (d.playerFacing && !owner.IsEmpty())
         {
+            std::shared_lock lock(g_overrideMutex);
             auto const runIt = g_overrides.find(owner);
             if (runIt != g_overrides.end())
             {
@@ -436,7 +437,10 @@ namespace DcSettings
         if (d->type != DcType::Float)
             v = std::round(v);
 
-        g_overrides[runOwner][d->key] = v;
+        {
+            std::unique_lock lock(g_overrideMutex);
+            g_overrides[runOwner][d->key] = v;
+        }
         LOG_DEBUG("playerbots.dungeonclear",
                   "DcSettings: override {} = {} for run {}", d->key, v,
                   runOwner.ToString());
@@ -445,6 +449,7 @@ namespace DcSettings
 
     void ResetOverride(ObjectGuid runOwner, std::string const& key)
     {
+        std::unique_lock lock(g_overrideMutex);
         auto const runIt = g_overrides.find(runOwner);
         if (runIt == g_overrides.end())
             return;
@@ -462,11 +467,13 @@ namespace DcSettings
 
     void ClearRun(ObjectGuid runOwner)
     {
+        std::unique_lock lock(g_overrideMutex);
         g_overrides.erase(runOwner);
     }
 
     bool HasOverride(ObjectGuid runOwner, char const* key)
     {
+        std::shared_lock lock(g_overrideMutex);
         auto const runIt = g_overrides.find(runOwner);
         if (runIt == g_overrides.end())
             return false;
