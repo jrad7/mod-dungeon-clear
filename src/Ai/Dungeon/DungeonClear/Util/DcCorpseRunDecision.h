@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "G3D/Vector3.h"
@@ -161,6 +162,28 @@ namespace DcCorpseRunDecision
     }
 
     inline constexpr bool Active(Phase phase) { return phase <= Phase::Escort; }
+
+    struct PortalChoice
+    {
+        std::uint32_t id = 0;
+        float toCorpse = 0;
+        float toGhost = 0;
+
+        void Consider(std::uint32_t trigger, std::uint32_t sourceMap, std::uint32_t targetMap,
+                      G3D::Vector3 const& source, G3D::Vector3 const& target,
+                      std::uint32_t ghostMap, G3D::Vector3 const& ghost,
+                      std::uint32_t corpseMap, G3D::Vector3 const& corpse)
+        {
+            if (sourceMap != ghostMap || targetMap != corpseMap)
+                return;
+            float const bodyDistance = (target - corpse).squaredLength();
+            if (id && bodyDistance > toCorpse)
+                return;
+            float const ghostDistance = (source - ghost).squaredLength();
+            if (!id || std::tie(bodyDistance, ghostDistance, trigger) < std::tie(toCorpse, toGhost, id))
+                *this = {trigger, bodyDistance, ghostDistance};
+        }
+    };
 
     inline constexpr bool GhostPortalSphereContains(float dx, float dy, float dz, float radius)
     {

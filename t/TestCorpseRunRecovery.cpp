@@ -124,6 +124,28 @@ namespace
         {Phase::Escort, Phase::Handoff, &Signals::escorted, Reason::EscortTimeout},
     };
 
+    TEST(DcCorpseRunRecovery, ACloserOutdoorEntranceDoesNotSendAFindCorpseRequestToAnotherWing)
+    {
+        // Two entrances into the Scarlet Monastery map. The ghost is outside
+        // the Library, but the corpse is in the Graveyard wing.
+        G3D::Vector3 const ghost{2870.9f, -820.164f, 160.333f};
+        G3D::Vector3 const corpse{1756.0f, 1103.0f, 7.0f};
+        PortalChoice route;
+        route.Consider(614, 0, 189, ghost, {255.346f, -209.09f, 18.6773f}, 0, ghost, 189, corpse);
+        route.Consider(45, 0, 189, {2913.92f, -802.404f, 160.333f}, {1688.99f, 1053.48f, 18.6775f},
+                       0, ghost, 189, corpse);
+        route.Consider(1, 1, 189, ghost, corpse, 0, ghost, 189, corpse);
+        route.Consider(2, 0, 36, ghost, corpse, 0, ghost, 189, corpse);
+        EXPECT_EQ(route.id, 45u);
+
+        // Equally good indoor destinations: prefer the shorter outdoor approach,
+        // then the lower trigger ID regardless of the iteration order.
+        route.Consider(100, 0, 189, ghost, {1688.99f, 1053.48f, 18.6775f}, 0, ghost, 189, corpse);
+        EXPECT_EQ(route.id, 100u);
+        route.Consider(99, 0, 189, ghost, {1688.99f, 1053.48f, 18.6775f}, 0, ghost, 189, corpse);
+        EXPECT_EQ(route.id, 99u);
+    }
+
     TEST(DcCorpseRunRecovery, GhostPortalRejectsTheSurfaceAboveDeadmines)
     {
         // Trigger 78, relative to its source center. A recorded endpoint

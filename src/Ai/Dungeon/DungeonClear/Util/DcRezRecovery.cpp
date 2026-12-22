@@ -421,25 +421,26 @@ namespace
             SetPhase(owner, &run, e, step, now);
     }
 
-    uint32 FindPortal(Player* bot, uint32 corpseMap)
+    uint32 FindPortal(Player* bot)
     {
-        float bestDistance = 0.0f;
-        uint32 best = 0;
+        auto const& body = bot->GetCorpseLocation();
+        uint32 const corpseMap = body.GetMapId();
+        uint32 const ghostMap = bot->GetMapId();
+        G3D::Vector3 const corpse(body.GetPositionX(), body.GetPositionY(), body.GetPositionZ());
+        G3D::Vector3 const ghost(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        PortalChoice best;
         for (auto const& [id, entrance] : sObjectMgr->GetAllAreaTriggerTeleports())
         {
             if (entrance.target_mapId != corpseMap)
                 continue;
-            AreaTrigger const* source = sObjectMgr->GetAreaTrigger(id);
-            if (!source || source->map != bot->GetMapId())
-                continue;
-            float const distance = bot->GetExactDistSq(source->x, source->y, source->z);
-            if (!best || distance < bestDistance || (distance == bestDistance && id < best))
-            {
-                bestDistance = distance;
-                best = id;
-            }
+            if (AreaTrigger const* source = sObjectMgr->GetAreaTrigger(id))
+                // Several wings share a map ID. Prefer the destination closest
+                // to the body, not whichever entrance the ghost can reach first.
+                best.Consider(id, source->map, entrance.target_mapId,
+                    {source->x, source->y, source->z}, {entrance.target_X, entrance.target_Y, entrance.target_Z},
+                    ghostMap, ghost, corpseMap, corpse);
         }
-        return best;
+        return best.id;
     }
 
     Movement::PointsArray DirectLeg(Player* bot, Position const& target, bool* complete = nullptr)
@@ -1608,7 +1609,7 @@ namespace DcCorpseRun
         }
 
         if (!episode->portal)
-            episode->portal = FindPortal(bot, episode->map);
+            episode->portal = FindPortal(bot);
         AreaTrigger const* portal = sObjectMgr->GetAreaTrigger(episode->portal);
         if (!portal)
         {
