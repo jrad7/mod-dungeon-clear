@@ -6,16 +6,21 @@
 #include "DcPatrolIntercept.h"
 
 #include <array>
-#include <span>
 
 #include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcNoStopZone.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "CreatureGroups.h"
@@ -26,6 +31,7 @@
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "Playerbots.h"
+#include "World.h"
 
 namespace
 {
@@ -56,7 +62,7 @@ namespace
 
     struct Intercept
     {
-        Creature* patrol = nullptr;
+        std::uint64_t patrol = 0;
         int ms = FightLookaheadMs + 1;
     };
 
@@ -69,17 +75,45 @@ namespace
     PatrolProbe Probe(Player& tank, Creature& target, Position const& camp, std::uint32_t remaining,
                       std::uint64_t heldPatrol)
     {
-        std::array<Player*, MAXRAIDSIZE> party;
+        float const aggroRate = sWorld->getRate(RATE_CREATURE_AGGRO);
+        if (aggroRate <= 0.f)
+            return {};
+        float const rangeCap = MAX_AGGRO_RADIUS * aggroRate;
+
+        struct PartyMember
+        {
+            Player* player;
+            Point at;
+            float size;
+        };
+        std::array<PartyMember, MAXRAIDSIZE> party;
         std::size_t count = 0;
-        party[count++] = &tank;
+        float maxSize = 0.0f;
+        auto add = [&](Player& player)
+        {
+            float const size = player.GetObjectSize();
+            party[count++] = {&player, At(player), size};
+            maxSize = std::max(maxSize, size);
+        };
+        add(tank);
         if (Group* group = tank.GetGroup())
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->GetSource(); member && member != &tank && member->IsAlive() &&
-                    member->GetMap() == tank.GetMap() && tank.GetExactDist(member) <= 45.0f)
-                    party[count++] = member;
+                    member->GetMap() == tank.GetMap() && tank.GetExactDistSq(member) <= 45.0f * 45.0f)
+                    add(*member);
 
         PatrolProbe result;
         CreatureGroup const* const pack = target.GetFormation();
+        bool const callsPack = pack && [&]
+        {
+            FormationInfo const& initiator = pack->GetMembers().at(&target);
+            return CallsFormation(pack->GetLeader() == &target,
+                initiator.HasGroupFlag(static_cast<std::uint16_t>(GroupAIFlags::GROUP_AI_FLAG_MEMBER_ASSIST_LEADER)),
+                initiator.HasGroupFlag(static_cast<std::uint16_t>(GroupAIFlags::GROUP_AI_FLAG_LEADER_ASSIST_MEMBER)));
+        }();
+        int const waitMs = static_cast<int>(remaining);
+        Point const fightAt = At(target), campAt = At(camp);
+        constexpr float formationRange = 12.0f;
         auto inspect = [&](Creature* patrol)
         {
             bool const moving = !patrol->movespline->Finalized();
@@ -88,54 +122,64 @@ namespace
                 !patrol->IsHostileTo(&tank) || !patrol->HasReactState(REACT_AGGRESSIVE) || patrol->IsNeutralToAll() ||
                 patrol->IsMoveInLineOfSightDisabled() || patrol->IsImmuneToPC())
                 return false;
-            auto constexpr assists = static_cast<std::uint16_t>(GroupAIFlags::GROUP_AI_FLAG_ASSIST_MASK);
-            bool const partOfPack = patrol == &target ||
-                (pack && patrol->GetFormation() == pack && (pack->GetMembers().at(&target).groupAI & assists));
+            bool const partOfPack = patrol == &target || (callsPack && patrol->GetFormation() == pack &&
+                !patrol->GetVictim() && patrol->IsValidAttackTarget(&tank));
             bool const waypoint = patrol->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE;
             bool const worldSpline = !patrol->movespline->onTransport && !patrol->movespline->isFalling();
             bool const canIntercept = worldSpline &&
                 Scope(moving, waypoint, partOfPack, tracked) == ProbeScope::InterceptAndSafety;
-            if (!canIntercept && !result.holdSafe)
-                return false;
-
-            float const zBase = CREATURE_Z_ATTACK_RANGE + patrol->m_CombatDistance + patrol->GetObjectSize();
+            float const buffer = patrol->m_CombatDistance + patrol->GetObjectSize();
+            float const maxReach = rangeCap + buffer + maxSize;
+            float const zBase = CREATURE_Z_ATTACK_RANGE + buffer;
             auto const sight = [&](Point from, Point to)
             {
                 return tank.GetMap()->isInLineOfSight(from.x, from.y, from.z + 1.5f, to.x, to.y, to.z + 1.5f,
                             tank.GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
             };
-            std::array<Stand, MAXRAIDSIZE> standing;
-            float fightReach = 0.0f, fightZ = 0.0f;
-            for (std::size_t i = 0; i < count; ++i)
+            std::array<std::optional<Stand>, MAXRAIDSIZE> standing;
+            auto const stand = [&](std::size_t i) -> Stand const&
             {
-                Player* member = party[i];
-                float const size = member->GetObjectSize();
-                float const aggro = patrol->InSamePhase(member) && patrol->IsValidAttackTarget(member)
-                    ? patrol->GetAggroRange(member) : 0.f;
-                float const reach = aggro > 0.f ? aggro + patrol->m_CombatDistance + patrol->GetObjectSize() + size : 0.f;
-                standing[i] = {At(*member), reach, patrol->CanFly() ? reach : zBase + size};
-                fightReach = std::max(fightReach, standing[i].reach);
-                fightZ = std::max(fightZ, standing[i].zReach);
-            }
+                auto& saved = standing[i];
+                if (!saved)
+                {
+                    auto const& member = party[i];
+                    float const aggro = patrol->InSamePhase(member.player) && patrol->IsValidAttackTarget(member.player)
+                        ? patrol->GetAggroRange(member.player) : 0.f;
+                    // Leave a size margin for a follower or patrol shuffling during the hold.
+                    float const reach = aggro > 0.f ? aggro + buffer + member.size : 0.f;
+                    saved = Stand{member.at, reach, patrol->CanFly() ? reach : zBase + member.size};
+                }
+                return *saved;
+            };
             auto threatensParty = [&](Point from, Point to, int start, int duration)
             {
-                return std::ranges::any_of(std::span(standing).first(count), [&](Stand const& s)
-                {
-                    return ThreatensStand(from, to, s, start, duration, static_cast<int>(remaining));
-                });
+                if (start > waitMs)
+                    return false;
+                for (std::size_t i = 0; i < count; ++i)
+                    if (MightReach(from, to, party[i].at, maxReach) &&
+                        ThreatensStand(from, to, stand(i), start, duration, waitMs))
+                        return true;
+                return false;
             };
             // Safety is independent of pull eligibility and movement type. Do
             // not rely on a single LOS ray to justify waiting inside aggro range:
             // a patrol rounding a corner or a follower shuffling can open LOS.
             Point const here = At(*patrol);
-            if (result.holdSafe && threatensParty(here, here, 0, 0))
-                result.holdSafe = false;
-            if (!canIntercept && (!result.holdSafe || !moving || !worldSpline))
+            if (threatensParty(here, here, 0, 0))
+                return true; // CreatureSearcher stops after the first unsafe stand.
+            if (!canIntercept && (!moving || !worldSpline))
                 return false;
 
+            bool unsafe = false;
             Intercept hit;
             auto consume = [&](Point from, Point to, int start, int duration)
             {
+                if (threatensParty(from, to, start, duration))
+                {
+                    unsafe = true;
+                    return false;
+                }
+
                 auto firstContact = [&](Point area, float radius, float z) -> std::optional<int>
                 {
                     auto const inside = radius > 0.f ? ReachInterval(from, to, area, radius, z) : std::nullopt;
@@ -146,24 +190,32 @@ namespace
                             return start + static_cast<int>(std::ceil(u * duration));
                     return std::nullopt;
                 };
-                if (canIntercept && !hit.patrol && start <= result.fight.ms)
+                if (canIntercept && !hit.patrol && start <= result.fight.ms &&
+                    (MightReach(from, to, fightAt, maxReach + (callsPack ? formationRange : 0.f)) ||
+                     MightReach(from, to, campAt, maxReach)))
                 {
+                    float fightReach = 0.0f, fightZ = 0.0f;
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        Stand const& s = stand(i);
+                        fightReach = std::max(fightReach, s.reach);
+                        fightZ = std::max(fightZ, s.zReach);
+                    }
                     auto test = [&](Point where)
                     {
                         if (auto const hitMs = firstContact(where, fightReach, fightZ); hitMs && *hitMs < hit.ms)
-                            hit = {patrol, *hitMs};
+                            hit = {patrol->GetGUID().GetRawValue(), *hitMs};
                     };
-                    test(At(target));
-                    test(At(camp));
-                    if (pack)
-                        for (auto const& [member, formation] : pack->GetMembers())
-                            if (member != &target && member != patrol && member->IsAlive() && target.GetExactDist(member) < 12.0f &&
-                                (formation.groupAI & assists))
+                    test(fightAt);
+                    test(campAt);
+                    if (callsPack)
+                        for (auto const& [member, info] : pack->GetMembers())
+                            if (member != &target && member != patrol && member->IsAlive() && !member->GetVictim() &&
+                                target.GetExactDistSq(member) < formationRange * formationRange &&
+                                member->IsValidAttackTarget(&tank))
                                 test(At(*member));
                 }
-                if (result.holdSafe && threatensParty(from, to, start, duration))
-                    result.holdSafe = false;
-                return (result.holdSafe && start + duration <= static_cast<int>(remaining)) ||
+                return start + duration <= waitMs ||
                        (canIntercept && !hit.patrol && start + duration < result.fight.ms);
             };
             if (moving)
@@ -172,12 +224,33 @@ namespace
                 consume(here, here, 0, 0); // a known patrol may be dwelling inside the fight footprint
             if (hit.ms < result.fight.ms)
                 result.fight = hit;
-            return false; // inspect all pathers: a different one may reach the held party first
+            return unsafe;
         };
-        Creature* ignored = nullptr;
-        Acore::CreatureSearcher<decltype(inspect)> searcher(&tank, ignored, inspect);
+        Creature* unsafe = nullptr;
+        Acore::CreatureSearcher<decltype(inspect)> searcher(&tank, unsafe, inspect);
         Cell::VisitObjects(&tank, searcher, 75.0f);
+        result.holdSafe = !unsafe;
         return result;
+    }
+
+    DcTickMemo::PatrolProbe const& GetProbe(AiObjectContext* context, Player& tank, Creature& target,
+                                           Position const& camp, std::uint32_t now, std::uint32_t remaining,
+                                           std::uint64_t tracked)
+    {
+        auto& memo = context->GetValue<DcTickMemo&>(DcKey::TickMemo)->Get();
+        memo.EnsureFresh(now);
+        auto& saved = memo.patrolProbe;
+        std::uint64_t const guid = target.GetGUID().GetRawValue();
+        Point const here = At(tank), campAt = At(camp);
+        if (saved.target != guid || saved.tracked != tracked || saved.remaining != remaining ||
+            here != Point{saved.tank[0], saved.tank[1], saved.tank[2]} ||
+            campAt != Point{saved.camp[0], saved.camp[1], saved.camp[2]})
+        {
+            PatrolProbe const probe = Probe(tank, target, camp, remaining, tracked);
+            saved = {guid, tracked, probe.fight.patrol, {here.x, here.y, here.z},
+                     {campAt.x, campAt.y, campAt.z}, remaining, probe.holdSafe};
+        }
+        return saved;
     }
 
     State& Guard(AiObjectContext* context)
@@ -185,19 +258,20 @@ namespace
         return context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().patrolIntercept;
     }
 
-    void PauseTagClock(AiObjectContext* context, std::uint32_t now, std::uint32_t heldFor)
+    bool Finish(Player* bot, AiObjectContext* context, std::uint32_t now,
+                std::optional<std::uint32_t> heldFor, char const* reason)
     {
-        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
-        if (pull.phase == DcPullPhase::Advancing)
-            pull.phaseSince += std::min(now - pull.phaseSince, heldFor);
-    }
-
-    bool Expire(AiObjectContext* context, State& guard, std::uint32_t now)
-    {
-        auto const heldFor = guard.Expire(now);
         if (!heldFor)
             return false;
-        PauseTagClock(context, now, std::min(*heldFor, WaitLimitMs));
+        DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        if (pull.phase == DcPullPhase::Advancing)
+        {
+            CreditClock(pull.phaseSince, now, *heldFor);
+            if (pull.scriptedAtStandMs)
+                CreditClock(pull.scriptedAtStandMs, now, *heldFor);
+        }
+        DC_PULL_DEBUG("[DC:{}] patrol intercept: release ({}, {} ms)",
+                      bot->GetName(), reason, *heldFor);
         return true;
     }
 
@@ -215,7 +289,7 @@ namespace
             std::uint32_t const now = getMSTime();
             if (!guard.StartedAt(started))
                 return; // this timer belongs to an ended lease, not the next one
-            if (Expire(context, guard, now))
+            if (Finish(bot, context, now, guard.Expire(now), "deadline"))
                 ai->SetNextCheckDelay(0);
             else
                 ScheduleExpiry(bot, started, guard.Remaining(now));
@@ -226,7 +300,7 @@ namespace
 void DcPatrolIntercept::OnEnterCombat(Player* member)
 {
     // A follower can make first contact while the leader is still noncombat.
-    if (!member->GetMap()->IsDungeon())
+    if (!member || !member->GetMap() || !member->GetMap()->IsDungeon())
         return;
 
     Player* leader = DcLeaderSignal::FindLeaderTank(member);
@@ -234,7 +308,11 @@ void DcPatrolIntercept::OnEnterCombat(Player* member)
         return;
 
     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
-        Guard(ai->GetAiObjectContext()).EndForCombat();
+    {
+        AiObjectContext* context = ai->GetAiObjectContext();
+        std::uint32_t const now = getMSTime();
+        Finish(leader, context, now, Guard(context).EndForCombat(now), "combat");
+    }
 }
 
 bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pending, Position const* plan)
@@ -246,21 +324,40 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
     uint32 const now = getMSTime();
     Point const here = At(*bot);
     Creature* const target = pending ? pending->ToCreature() : nullptr;
-    if (bot->IsInCombat() || DcCombatFlag::AnyPartyEngagement(bot))
+    if (bot->IsInCombat())
     {
-        guard.EndForCombat();
+        Finish(bot, context, now, guard.EndForCombat(now), "combat");
         return false;
     }
-    if (Expire(context, guard, now))
+    if (Finish(bot, context, now, guard.Expire(now), "deadline"))
         return false;
 
     bool const wasHolding = guard.Holding();
     std::uint64_t const pullKey = target ? target->GetGUID().GetRawValue() : 0;
     bool const validPull = target && target->IsAlive() && !target->IsInCombat() &&
-        bot->GetExactDist(target) <= 40.0f && !DcTargeting::IsDungeonBossEntry(context, target->GetEntry()) &&
+        bot->GetExactDistSq(target) <= 40.0f * 40.0f && !DcTargeting::IsDungeonBossEntry(context, target->GetEntry()) &&
         !DcTargeting::IsBossSummon(target);
-    if (!wasHolding && (!validPull || guard.SpentAt(pullKey, here)))
+    if (!wasHolding && !validPull)
         return false;
+    if (DcCombatFlag::AnyPartyEngagement(bot))
+    {
+        Finish(bot, context, now, guard.EndForCombat(now), "combat");
+        return false;
+    }
+    auto end = [&](std::uint32_t at, char const* reason)
+    {
+        Finish(bot, context, at, guard.End(at), reason);
+        return false;
+    };
+    if (!validPull)
+        return end(now, "no valid trash target");
+    if (!wasHolding && guard.SpentAt(pullKey, here))
+        return false;
+    if (!DcSettings::GetBool(bot, "PullPatrolWait"))
+        return end(now, "disabled");
+    if (DungeonEventExecutor::IsPullOwningEventDriving(bot, context) ||
+        DcNoStopZone::IsInNoStopZone(bot, context) || DcBossStandDown::IsActive(bot))
+        return end(now, "stand-down");
 
     DcPullContext& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
     // The governor already holds when one nearby patrol tips Dynamic mode's
@@ -269,24 +366,24 @@ bool DcPatrolIntercept::TryHold(Player* bot, AiObjectContext* context, Unit* pen
         return false;
     Position const& camp = plan ? *plan : pull.HasCamp() && pull.phase != DcPullPhase::Idle
         ? pull.camp : static_cast<Position const&>(*bot);
-    PatrolProbe const probe = validPull
-        ? Probe(*bot, *target, camp, guard.Remaining(now), guard.TrackedPatrol()) : PatrolProbe{};
-    bool const safe = probe.fight.patrol && probe.holdSafe && !bot->HasUnitState(UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED) &&
-                      !DcActionShared::DcInGroundEffect(context);
+    auto const& probe = GetProbe(context, *bot, *target, camp, now, guard.Remaining(now), guard.TrackedPatrol());
     std::uint32_t const decisionAt = getMSTime();
-    if (Expire(context, guard, decisionAt))
+    if (Finish(bot, context, decisionAt, guard.Expire(decisionAt), "deadline"))
         return false;
-    std::uint32_t const heldFor = guard.HeldFor(decisionAt);
-    std::uint64_t const patrol = safe ? probe.fight.patrol->GetGUID().GetRawValue() : 0;
-    if (!guard.Update(decisionAt, pullKey, here, patrol))
-    {
-        if (wasHolding)
-            PauseTagClock(context, decisionAt, heldFor);
+    if (!probe.safe || bot->HasUnitState(UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED) ||
+        (probe.patrol && DcActionShared::DcInGroundEffect(context)))
+        return end(decisionAt, "unsafe stand");
+    if (!probe.patrol)
+        return end(decisionAt, "path clear");
+    if (!guard.Update(decisionAt, pullKey, here, probe.patrol))
         return false;
-    }
 
     DcMovement::StopBot(bot, DcMovement::Stop::Hold);
     if (!wasHolding)
+    {
+        DC_PULL_DEBUG("[DC:{}] patrol intercept: hold (approaching patrol {}, trash {})",
+                      bot->GetName(), probe.patrol, target->GetGUID().ToString());
         ScheduleExpiry(bot, decisionAt, guard.Remaining(getMSTime()));
+    }
     return true;
 }

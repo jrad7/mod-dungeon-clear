@@ -11,7 +11,8 @@ namespace
 {
     using namespace DcPatrolIntercept;
 
-    std::optional<int> Arrival(Movement::Spline<int> const& path, Point center, int horizon = FightLookaheadMs)
+    std::optional<int> Arrival(Movement::Spline<int> const& path, Point center, int horizon = FightLookaheadMs,
+                               bool cyclic = false)
     {
         std::optional<int> hit;
         auto sample = [&](int i, float u)
@@ -21,7 +22,7 @@ namespace
             return Point{p.x, p.y, p.z};
         };
         int const segment = path.first();
-        WalkSpline(sample(segment, .5f), segment, path.last(), segment, 2500, false, horizon, horizon,
+        WalkSpline(sample(segment, .5f), segment, path.last(), segment, 2500, cyclic, horizon, horizon,
             [&](int i) { return path.length(i, i + 1); }, sample,
             [&](Point from, Point to, int start, int duration)
             {
@@ -49,7 +50,69 @@ namespace
         EXPECT_FALSE(Arrival(patrol, {10, 14, 0})); // past the end of the launched spline
     }
 
-    TEST(DcPatrolIntercept, DeadlineExpiresWithoutAnotherPullEvaluation)
+    TEST(DcPatrolIntercept, LoopedPathCanReturnBehindTheLiveCursor)
+    {
+        G3D::Vector3 const points[] = {{0, 0, 0}, {10, 0, 0}, {10, 10, 0}};
+        Movement::Spline<int> patrol;
+        patrol.init_cyclic_spline(points, 3, Movement::SplineBase::ModeLinear, 0);
+        auto times = [&](auto const&, int i) { return 5000 * (i + 1 - patrol.first()); };
+        patrol.initLengths(times);
+
+        EXPECT_FALSE(Arrival(patrol, {2, 0, 0}));
+        auto const intercept = Arrival(patrol, {2, 0, 0}, FightLookaheadMs, true);
+        ASSERT_TRUE(intercept);
+        EXPECT_NEAR(*intercept, 13000, 4);
+    }
+
+    TEST(DcPatrolIntercept, StandSafetyChecksContactAfter32Segments)
+    {
+        Stand const stand{{33, 0, 0}, .5f, 1.f};
+        std::optional<int> unsafeAt;
+        WalkSpline({0, 0, 0}, 0, 40, 0, 0, false, WaitLimitMs, WaitLimitMs,
+            [](int) { return 100; },
+            [](int i, float u) { return Point{static_cast<float>(i) + u, 0, 0}; },
+            [&](Point from, Point to, int start, int duration)
+            {
+                if (!ThreatensStand(from, to, stand, start, duration, WaitLimitMs))
+                    return true;
+                unsafeAt = start;
+                return false;
+            });
+        EXPECT_EQ(unsafeAt, 3200);
+    }
+
+    TEST(DcPatrolIntercept, VerticalBandRejectsOverheadAndClipsRamp)
+    {
+        Stand const stand{{0, 0, 0}, 20.f, 6.f};
+        Point const overhead{12, 0, 8};
+        EXPECT_FALSE(ThreatensStand(overhead, overhead, stand, 0, 0, WaitLimitMs));
+        EXPECT_FALSE(ReachInterval({-30, 12, 8}, {30, 12, 8}, stand.at, stand.reach, stand.zReach));
+        EXPECT_TRUE(ReachInterval({-30, 12, 8}, {30, 12, 8}, stand.at, stand.reach, 9.f));
+
+        auto const ramp = ReachInterval({0, 0, 10}, {20, 0, 0}, {20, 0, 0}, 15.f, 4.f);
+        ASSERT_TRUE(ramp);
+        EXPECT_NEAR(ramp->first, .6f, .001f);
+        auto const reverse = ReachInterval({20, 0, 0}, {0, 0, 10}, {20, 0, 0}, 15.f, 4.f);
+        ASSERT_TRUE(reverse);
+        EXPECT_NEAR(reverse->last, .4f, .001f);
+    }
+
+    TEST(DcPatrolIntercept, ForecastHonoursWaypointAndTrackingRules)
+    {
+        EXPECT_EQ(Scope(true, false, false, false), ProbeScope::SafetyOnly);
+        EXPECT_EQ(Scope(false, true, false, false), ProbeScope::SafetyOnly);
+        EXPECT_EQ(Scope(false, true, false, true), ProbeScope::InterceptAndSafety);
+    }
+
+    TEST(DcPatrolIntercept, FormationAssistsInTheInitiatorsDirection)
+    {
+        EXPECT_TRUE(CallsFormation(true, true, false));
+        EXPECT_FALSE(CallsFormation(false, true, false));
+        EXPECT_FALSE(CallsFormation(true, false, true));
+        EXPECT_TRUE(CallsFormation(false, false, true));
+    }
+
+    TEST(DcPatrolIntercept, DeadlineReleasesAtSevenSeconds)
     {
         State wait;
         Point const at{1, 2, 3};
@@ -71,7 +134,7 @@ namespace
         EXPECT_FALSE(wait.Update(7300, 1, b, 42));
         EXPECT_FALSE(wait.Update(7400, 2, b, 42));
         ASSERT_TRUE(wait.Update(7500, 3, b, 42));
-        ASSERT_FALSE(wait.Update(8000, 3, b, 0));
+        ASSERT_EQ(wait.End(8000), 500u);
         EXPECT_FALSE(wait.Update(8100, 4, a, 42));
         EXPECT_FALSE(wait.Update(8200, 3, c, 42));
         EXPECT_TRUE(wait.Update(8300, 4, c, 42));
@@ -101,15 +164,21 @@ namespace
         EXPECT_FALSE(ThreatensStand({50, -812.90f, 19.77f}, here, stand, 6600, 5000, WaitLimitMs));
     }
 
-    TEST(DcPatrolIntercept, CombatEntryClearsBothTheWaitAndTheSpentBudget)
+    TEST(DcPatrolIntercept, FollowerCombatEntryPreservesTheAdvancingBudget)
     {
         State wait;
         Point const stand{1, 2, 3};
-        ASSERT_TRUE(wait.Update(500, 99, stand, 42));
-        EXPECT_EQ(wait.TrackedPatrol(), 42u);
-        wait.EndForCombat();
-        EXPECT_FALSE(wait.Holding());
-        EXPECT_EQ(wait.TrackedPatrol(), 0u);
-        EXPECT_TRUE(wait.Update(900, 99, stand, 42));
+        // The tank has spent four seconds Advancing when the hold starts.
+        std::uint32_t phaseSince = 1000;
+        std::uint32_t standSince = 8000;
+        ASSERT_TRUE(wait.Update(5000, 99, stand, 42));
+        auto const heldFor = wait.EndForCombat(11001);
+        ASSERT_TRUE(heldFor);
+        CreditClock(phaseSince, 11001, *heldFor);
+        CreditClock(standSince, 11001, *heldFor);
+        EXPECT_EQ(11001u - phaseSince, 4000u);
+        EXPECT_EQ(11001u - standSince, 0u);
+        EXPECT_FALSE(wait.EndForCombat(11002)); // a second party member cannot credit it again
+        EXPECT_TRUE(wait.Update(12000, 99, stand, 42));
     }
 }

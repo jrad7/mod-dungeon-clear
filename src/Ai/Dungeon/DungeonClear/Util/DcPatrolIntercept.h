@@ -19,6 +19,7 @@ struct Position;
 
 namespace DcPatrolIntercept
 {
+    // Predict through the start of a fight, but never spend that whole horizon waiting.
     constexpr int FightLookaheadMs = 20000;
     constexpr std::uint32_t WaitLimitMs = 7000;
 
@@ -26,6 +27,7 @@ namespace DcPatrolIntercept
     struct Point
     {
         float x, y, z;
+        bool operator==(Point const&) const = default;
     };
 
     inline float DistanceSquared(Point a, Point b)
@@ -77,7 +79,8 @@ namespace DcPatrolIntercept
                    int lookahead, int stepMs, Duration duration, Sample sample, Consume consume)
     {
         int elapsed = 0;
-        for (int remaining = 32; remaining > 0 && segment < last && elapsed < lookahead; --remaining)
+        int lastWrap = -1;
+        while (segment < last && elapsed < lookahead)
         {
             int const end = duration(segment);
             int const until = std::min(end, offset + lookahead - elapsed);
@@ -93,9 +96,35 @@ namespace DcPatrolIntercept
             }
             offset = 0;
             if (++segment == last && cyclic)
+            {
+                if (lastWrap == elapsed)
+                    break; // An all-zero-duration cycle makes no time progress.
+                lastWrap = elapsed;
                 segment = first;
+            }
         }
         return elapsed;
+    }
+
+    // Core's CreatureGroup::MemberEngagingTarget checks the initiator's
+    // direction bit, not the flags of the other members it calls for help.
+    inline bool CallsFormation(bool isLeader, bool memberAssistsLeader, bool leaderAssistsMember)
+    {
+        return isLeader ? memberAssistsLeader : leaderAssistsMember;
+    }
+
+    // Lower bound on 3D distance to the swept segment; reject before aggro/LOS work.
+    inline bool MightReach(Point from, Point to, Point at, float reach)
+    {
+        auto gap = [](float a, float b, float p)
+        {
+            auto const [lo, hi] = std::minmax(a, b);
+            return p - std::clamp(p, lo, hi);
+        };
+        float const x = gap(from.x, to.x, at.x);
+        float const y = gap(from.y, to.y, at.y);
+        float const z = gap(from.z, to.z, at.z);
+        return x * x + y * y + z * z <= reach * reach;
     }
 
     enum class ProbeScope { SafetyOnly, InterceptAndSafety };
@@ -122,6 +151,12 @@ namespace DcPatrolIntercept
         return interval && startMs + std::ceil(interval->first * durationMs) <= remainingMs;
     }
 
+    // A clock started partway through the hold can only be credited for its own age.
+    inline void CreditClock(std::uint32_t& since, std::uint32_t now, std::uint32_t heldFor)
+    {
+        since += std::min(now - since, std::min(heldFor, WaitLimitMs));
+    }
+
     // One lease per target or stand until actual combat. Keep prior keys across
     // releases: alternating targets or revisiting a stand cannot buy more time.
     struct State
@@ -137,29 +172,29 @@ namespace DcPatrolIntercept
             });
         }
 
-        void EndForCombat()
+        std::optional<std::uint32_t> End(std::uint32_t now)
         {
-            Release();
+            if (!since)
+                return std::nullopt;
+            std::uint32_t const heldFor = now - *since;
+            since.reset();
+            trackedPatrol = 0;
+            return heldFor;
+        }
+
+        std::optional<std::uint32_t> EndForCombat(std::uint32_t now)
+        {
             spent.clear();
+            return End(now);
         }
 
         std::optional<std::uint32_t> Expire(std::uint32_t now)
         {
-            if (!since || now - *since < WaitLimitMs)
-                return std::nullopt;
-            std::uint32_t const heldFor = now - *since;
-            Release();
-            return heldFor;
+            return since && now - *since >= WaitLimitMs ? End(now) : std::nullopt;
         }
 
-        // A zero patrol means the path cleared or standing here is unsafe.
         bool Update(std::uint32_t now, std::uint64_t target, Point here, std::uint64_t patrol)
         {
-            if (!patrol)
-            {
-                Release();
-                return false;
-            }
             if (!Holding())
             {
                 if (SpentAt(target, here))
@@ -177,8 +212,6 @@ namespace DcPatrolIntercept
             return since ? WaitLimitMs - std::min(WaitLimitMs, now - *since) : WaitLimitMs;
         }
 
-        [[nodiscard]] std::uint32_t HeldFor(std::uint32_t now) const { return since ? now - *since : 0; }
-
     private:
         struct PullKey { std::uint64_t target; Point stand; };
         static constexpr float StandRadiusSquared = 12.0f * 12.0f;
@@ -188,12 +221,6 @@ namespace DcPatrolIntercept
             if (spent.empty() || (spent.back().target != target &&
                 std::ranges::none_of(spent, [&](PullKey const& key) { return key.target == target; })))
                 spent.push_back({target, origin});
-        }
-
-        void Release()
-        {
-            since.reset();
-            trackedPatrol = 0;
         }
 
         std::vector<PullKey> spent;

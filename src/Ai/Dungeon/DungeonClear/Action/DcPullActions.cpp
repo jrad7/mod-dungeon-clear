@@ -1072,10 +1072,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             else
                 camped = DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
                                                         maxDrag, clearance, drag);
-            Position const& destination = camped ? *camped : bot->GetPosition();
-            if (!roomLane && DcPatrolIntercept::TryHold(bot, context, trash, &destination))
+            if (!camped)
+                camped.emplace(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            if (!roomLane && DcPatrolIntercept::TryHold(bot, context, trash, &*camped))
                 return true;
-            pull.PublishCamp(destination, now);
+            pull.PublishCamp(*camped, now);
 
             // Record whether this is a line-of-sight pull (ranged pack, camp placed
             // to break LOS) so the addon status line can announce it. Mirrors the
@@ -1620,7 +1621,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 uint32 const closingSince =
                     (pull.scriptedStage >= 0 && pull.scriptedAtStandMs != 0)
                         ? pull.scriptedAtStandMs
-                        : since;
+                        : pull.phaseSince;
 
                 // AND ON A SCRIPTED STAGE THE CREEP IS BOUNDED — the guard rail behind
                 // the clock. An ordinary pull may creep all the way to body contact
