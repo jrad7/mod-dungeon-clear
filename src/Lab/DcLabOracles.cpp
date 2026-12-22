@@ -245,10 +245,16 @@ namespace DcLabOracles
         {
             OracleResult r = Make("O2", "premature dps");
             std::unordered_map<std::uint64_t, std::uint32_t> tankFirst;
+            std::unordered_set<std::uint64_t> established;
             for (Event const& e : ix.tr.events)
-                if (e.ev == Ev::FirstDmg && e.a == ix.tank && !ix.IsParty(e.b))
-                    if (!tankFirst.count(e.b))
-                        tankFirst[e.b] = e.t;
+            {
+                if (e.a != ix.tank || ix.IsParty(e.b))
+                    continue;
+                if (e.ev == Ev::FirstDmg)
+                    tankFirst.emplace(e.b, e.t);
+                else if (e.ev == Ev::CombatStartLead)
+                    established.insert(e.b);
+            }
 
             std::uint32_t const delay = ix.tr.header.releaseDelayMs;
             auto premature = [&](std::uint64_t attacker, std::uint64_t mob, std::uint32_t t,
@@ -257,7 +263,7 @@ namespace DcLabOracles
                 // Any tank-role member opens freely: an off-tank's taunt or Shield
                 // Slam IS threat, not a DPS opener (Karazhan 10-mans).
                 if (attacker == ix.tank || ix.Role(attacker) == "tank" || ix.IsHuman(attacker) ||
-                    !ix.IsParty(attacker) || ix.IsParty(mob))
+                    !ix.IsParty(attacker) || ix.IsParty(mob) || established.count(mob))
                     return false;
                 Frame const* f = ix.FrameAt(t);
                 if (f && f->dc.valid && f->dc.partyReleased)

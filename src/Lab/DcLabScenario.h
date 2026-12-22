@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -95,6 +96,32 @@ namespace DcLabScenario
         bool leads = true;    // the puppet leads the group (bots get it as master)
     };
 
+    struct CombatStart
+    {
+        struct Engaged
+        {
+            std::uint64_t spawnId;
+            Vec4 pos;
+            float healthPct = 100;
+            std::vector<float> threat;
+            std::size_t victim = 0;
+        };
+        struct Approach
+        {
+            std::size_t slot;
+            std::uint32_t durationMs;
+            std::vector<Vec4> path;           // from party[slot], excludes origin
+            float speed;
+        };
+
+        std::vector<Vec4> party;
+        std::vector<float> healthPct, manaPct;
+        std::vector<Approach> approach;
+        std::vector<Engaged> engaged;
+        std::vector<std::uint64_t> idle;      // native mobs left alone at home
+        std::optional<bool> healerTankLos;    // assert live LOS between slots 1 and 0
+    };
+
     struct Scenario
     {
         std::string id;
@@ -123,6 +150,7 @@ namespace DcLabScenario
         std::string react = "fast";   // fast | masterless
         bool seedTarget = false;      // pin the pull latch on the first target-pack member
         Human human;
+        std::optional<CombatStart> combatStart;
 
         // settings
         std::vector<std::pair<std::string, double>> settings;  // DcSettings overrides

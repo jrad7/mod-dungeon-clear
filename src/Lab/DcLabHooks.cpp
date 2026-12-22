@@ -21,7 +21,8 @@ public:
         : UnitScript("DungeonClearLabTraceScript", true, {
             UNITHOOK_ON_DAMAGE,
             UNITHOOK_ON_HEAL,
-            UNITHOOK_ON_UNIT_ENTER_COMBAT
+            UNITHOOK_ON_UNIT_ENTER_COMBAT,
+            UNITHOOK_ON_UNIT_DEATH
         }) {}
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
@@ -34,6 +35,12 @@ public:
     {
         if (DcLabHub::Active())
             DcLabHub::Heal(healer, reciever, gain);
+    }
+
+    void OnUnitDeath(Unit* unit, Unit* killer) override
+    {
+        if (DcLabHub::Active() && unit && unit->IsCreature())
+            DcLabHub::CreatureDeath(*unit, killer);
     }
 
     void OnUnitEnterCombat(Unit* unit, Unit* victim) override

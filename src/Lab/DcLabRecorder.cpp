@@ -19,8 +19,10 @@
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "StringFormat.h"
 #include "Timer.h"
 
 #include "Action.h"
@@ -42,14 +44,16 @@
 
 namespace
 {
-    // Zero-behaviour-change observer: allows everything, overrides nothing,
-    // and reports each execution to the hub by guid.
+    bool ReplayVeto(std::uint64_t guid, Action* action);
+
+    // Observational except while this bot owns a recorded approach spline.
     class DcLabActionListener : public ActionExecutionListener
     {
     public:
-        DcLabActionListener(std::uint64_t guid, std::uint8_t engine) : _guid(guid), _engine(engine) {}
+        DcLabActionListener(std::uint64_t guid, std::uint8_t engine, bool replay)
+            : _guid(guid), _engine(engine), _replay(replay) {}
 
-        bool Before(Action* /*action*/, Event /*event*/) override { return true; }
+        bool Before(Action* action, Event /*event*/) override { return !_replay || !ReplayVeto(_guid, action); }
         bool AllowExecution(Action* /*action*/, Event /*event*/) override { return true; }
         bool OverrideResult(Action* /*action*/, bool executed, Event /*event*/) override { return executed; }
         void After(Action* action, bool executed, Event event) override
@@ -63,18 +67,59 @@ namespace
     private:
         std::uint64_t _guid;
         std::uint8_t _engine;
+        bool _replay;
     };
 
     // --- hub state ---------------------------------------------------------
     std::shared_mutex g_hubMutex;
     std::atomic<int> g_armedCount{0};
-    std::unordered_map<std::uint64_t, DcLabRecorder*> g_byGuid;
+    // Player GUIDs are global. Creature GUIDs are generated per map, so
+    // parallel copies of a dungeon may register the same raw GUID.
+    std::unordered_multimap<std::uint64_t, DcLabRecorder*> g_byGuid;
     std::unordered_map<void const*, std::pair<DcLabRecorder*, std::uint64_t>> g_byContext;
 
-    DcLabRecorder* ByGuidLocked(std::uint64_t g)
+    DcLabRecorder* ByPlayerLocked(std::uint64_t guid)
     {
-        auto it = g_byGuid.find(g);
+        auto it = g_byGuid.find(guid);
         return it == g_byGuid.end() ? nullptr : it->second;
+    }
+
+    DcLabRecorder* ByCreatureLocked(std::uint64_t guid, std::uint32_t map, std::uint32_t instance)
+    {
+        auto [it, end] = g_byGuid.equal_range(guid);
+        for (; it != end; ++it)
+        {
+            auto const& h = it->second->HeaderRef();
+            if (h.mapId == map && h.instanceId == instance)
+                return it->second;
+        }
+        return nullptr;
+    }
+
+    DcLabRecorder* ByUnitLocked(Unit const& unit, std::uint64_t guid)
+    {
+        // Damage and healing may have been attributed to a pet's owner.
+        return ObjectGuid(guid).IsPlayer() ? ByPlayerLocked(guid)
+                                           : ByCreatureLocked(guid, unit.GetMapId(), unit.GetInstanceId());
+    }
+
+    bool ReplayVeto(std::uint64_t guid, Action* action)
+    {
+        std::shared_lock lock(g_hubMutex);
+        auto* r = ByPlayerLocked(guid);
+        return r && action && r->VetoReplayAction(guid, action->getName());
+    }
+
+    DcLab::Event ApproachContact(std::uint32_t t, Unit const& mover, Creature const& bystander, char const* source)
+    {
+        // The stock non-forced range threshold, not an assertion that the
+        // creature detected or selected this mover via proximity aggro.
+        float const range = bystander.GetAggroRange(&mover) + bystander.m_CombatDistance;
+        return {t, "approachContact", mover.GetGUID().GetRawValue(), bystander.GetGUID().GetRawValue(),
+                static_cast<std::int64_t>(bystander.GetSpawnId()), Acore::StringFormat(
+                    "dist={:.4f} los={} combat={} aggroRange={:.4f} inRange={}", bystander.GetExactDist(&mover),
+                    bystander.IsWithinLOSInMap(&mover), bystander.IsInCombat(), range,
+                    bystander.IsWithinDistInMap(&mover, range, true, false, false)), source};
     }
 
     void TapPhase(void const* ctx, std::uint32_t from, std::uint32_t to, std::uint32_t nowMs)
@@ -88,14 +133,14 @@ namespace
     void TapVerdict(std::uint64_t guid, char const* verdict, std::uint32_t predicted, std::uint32_t ceiling)
     {
         std::shared_lock lock(g_hubMutex);
-        if (DcLabRecorder* r = ByGuidLocked(guid))
+        if (DcLabRecorder* r = ByPlayerLocked(guid))
             r->OnVerdict(guid, verdict, predicted, ceiling);
     }
 
     void TapPassive(std::uint64_t guid, bool on)
     {
         std::shared_lock lock(g_hubMutex);
-        if (DcLabRecorder* r = ByGuidLocked(guid))
+        if (DcLabRecorder* r = ByPlayerLocked(guid))
             r->OnPassive(guid, on);
     }
 
@@ -160,7 +205,7 @@ namespace DcLabHub
     {
         std::unique_lock lock(g_hubMutex);
         for (std::uint64_t g : guids)
-            g_byGuid[g] = r;
+            g_byGuid.emplace(g, r);
         for (std::size_t i = 0; i < contexts.size(); ++i)
             if (contexts[i])
                 g_byContext[contexts[i]] = {r, guids.size() > i ? guids[i] : 0};
@@ -171,7 +216,7 @@ namespace DcLabHub
     void AddGuid(DcLabRecorder* r, std::uint64_t guid)
     {
         std::unique_lock lock(g_hubMutex);
-        g_byGuid[guid] = r;
+        g_byGuid.emplace(guid, r);
     }
 
     void Unregister(DcLabRecorder* r)
@@ -207,9 +252,9 @@ namespace DcLabHub
         std::uint64_t const a = Attribute(attacker);
         std::uint64_t const v = victim->GetGUID().GetRawValue();
         std::shared_lock lock(g_hubMutex);
-        DcLabRecorder* r = ByGuidLocked(a);
+        DcLabRecorder* r = ByUnitLocked(*attacker, a);
         if (!r)
-            r = ByGuidLocked(v);
+            r = ByUnitLocked(*victim, v);
         if (r)
             r->OnDamage(a, v, amount);
     }
@@ -220,26 +265,41 @@ namespace DcLabHub
             return;
         std::uint64_t const h = Attribute(healer);
         std::shared_lock lock(g_hubMutex);
-        if (DcLabRecorder* r = ByGuidLocked(h))
+        if (DcLabRecorder* r = ByUnitLocked(*healer, h))
             r->OnHeal(h, amount);
+    }
+
+    void CreatureDeath(Unit const& unit, Unit const* killer)
+    {
+        // Keep the sampled "death" edge (including disappearances) for the
+        // existing oracles. Only this additional event timestamps a kill.
+        auto const guid = unit.GetGUID().GetRawValue();
+        std::shared_lock lock(g_hubMutex);
+        if (DcLabRecorder* r = ByUnitLocked(unit, guid); r && r->HasCombatStart())
+            r->AddEvent("creatureDeath", guid, killer ? killer->GetGUID().GetRawValue() : 0);
     }
 
     void Engage(Unit* unit, Unit* victim)
     {
-        if (!Active() || !unit || !victim || !unit->IsCreature())
+        if (!Active() || !unit || !victim)
+            return;
+        Creature const* creature = unit->ToCreature();
+        if (!creature)
             return;
         std::uint64_t const v = Attribute(victim);
         std::shared_lock lock(g_hubMutex);
-        if (DcLabRecorder* r = ByGuidLocked(v))
-            if (r->IsParty(v))
-                r->OnEngage(unit->GetGUID().GetRawValue(), v);
+        DcLabRecorder* r = ObjectGuid(v).IsPlayer() ? ByPlayerLocked(v) : nullptr;
+        if (!r)
+            r = ByUnitLocked(*creature, creature->GetGUID().GetRawValue());
+        if (r)
+            r->OnEngage(*creature, *victim, v);
     }
 
     void Action(std::uint64_t guid, std::uint8_t engine, std::string const& action, float relevance,
                 bool executed, std::string const& source)
     {
         std::shared_lock lock(g_hubMutex);
-        if (DcLabRecorder* r = ByGuidLocked(guid))
+        if (DcLabRecorder* r = ByPlayerLocked(guid))
             r->OnAction(guid, engine, action, relevance, executed, source);
     }
 
@@ -376,7 +436,7 @@ void DcLabRecorder::Arm()
         for (std::uint8_t s = 0; s < BOT_STATE_MAX; ++s)
             if (Engine* e = DcEngineAccess::Get(ai, static_cast<BotState>(s)))
             {
-                auto* l = new DcLabActionListener(g, s);
+                auto* l = new DcLabActionListener(g, s, _replaying.count(g) != 0);
                 e->AddActionExecutionListener(l);
                 _listeners.push_back({g, ai, e, l});
             }
@@ -462,6 +522,30 @@ void DcLabRecorder::AddEvent(char const* ev, std::uint64_t a, std::uint64_t b, s
     e.s = s;
     e.s2 = s2;
     _trace.events.push_back(std::move(e));
+}
+
+void DcLabRecorder::ReleaseReplay(std::uint64_t guid)
+{
+    std::lock_guard lock(_mu);
+    _replaying.erase(guid);
+}
+
+bool DcLabRecorder::VetoReplayAction(std::uint64_t guid, std::string const& action)
+{
+    std::lock_guard lock(_mu);
+    if (!_replaying.count(guid))
+        return false;
+    _trace.events.push_back({NowMs(), "approachVeto", guid, 0, 0, action, ""});
+    return true;
+}
+
+void DcLabRecorder::ObserveApproachContact(Unit const& mover, Creature const& bystander, char const* source)
+{
+    if (!bystander.IsInMap(&mover) || !bystander.InSamePhase(&mover))
+        return;
+    auto event = ApproachContact(NowMs(), mover, bystander, source);
+    std::lock_guard lock(_mu);
+    _trace.events.push_back(std::move(event));
 }
 
 void DcLabRecorder::PushPullEvent(std::uint32_t t, std::string const& ev)
@@ -718,17 +802,63 @@ void DcLabRecorder::OnHeal(std::uint64_t healer, std::uint32_t amount)
         _healDone[healer] += amount;
 }
 
-void DcLabRecorder::OnEngage(std::uint64_t creature, std::uint64_t victim)
+void DcLabRecorder::OnEngage(Creature const& creature, Unit const& victim, std::uint64_t attributedVictim)
 {
-    std::lock_guard<std::mutex> lock(_mu);
-    if (!_engaged.insert(creature).second)
+    bool const observe = _approachBystanders.count(creature.GetSpawnId()) != 0;
+    bool const party = IsParty(attributedVictim);
+    if (!observe && !party)
         return;
-    DcLab::Event e;
-    e.t = NowMs();
-    e.ev = "engage";
-    e.a = creature;
-    e.b = victim;
-    _trace.events.push_back(e);
+
+    auto const guid = creature.GetGUID().GetRawValue();
+    auto const t = NowMs();
+    std::lock_guard lock(_mu);
+    if (party && _engaged.insert(guid).second)
+        _trace.events.push_back({t, "engage", guid, attributedVictim, 0, "", ""});
+
+    if (observe)
+    {
+        // The hook argument and current attack target can differ, and the
+        // hook runs after creature AI/formation callbacks. Report observations,
+        // not a cause or a pre-engage measurement.
+        Unit const* target = creature.GetVictim();
+        std::string targets = Acore::StringFormat("hookVictim={} attackVictim={} attributedVictim={}",
+            victim.GetGUID().GetRawValue(), target ? target->GetGUID().GetRawValue() : 0, attributedVictim);
+        auto const [node, path] = creature.GetCurrentWaypointInfo();
+        targets += Acore::StringFormat(" x={} y={} z={} waypoint={} path={} moving={} cause=unknown",
+            creature.GetPositionX(), creature.GetPositionY(), creature.GetPositionZ(), node, path,
+            !creature.movespline->Finalized());
+        Player const* nearest = nullptr;
+        float distance = 0;
+        for (auto member : _party)
+        {
+            Player const* p = ObjectAccessor::GetPlayer(creature, ObjectGuid(member));
+            if (!p || !p->IsAlive() || !creature.InSamePhase(p))
+                continue;
+            float const d = creature.GetExactDist(p);
+            if (!nearest || d < distance)
+            {
+                nearest = p;
+                distance = d;
+            }
+        }
+        if (nearest)
+            targets += Acore::StringFormat(" nearest={} nearestDist={:.4f} nearestRange={:.4f} spline={} replay={}",
+                nearest->GetGUID().GetRawValue(), distance, creature.GetAggroRange(nearest) + creature.m_CombatDistance,
+                nearest->movespline->Finalized() ? 0 : nearest->movespline->GetId(),
+                _replaying.count(nearest->GetGUID().GetRawValue()) != 0);
+        if (target && target != &victim && creature.IsInMap(target) && creature.InSamePhase(target))
+            targets += Acore::StringFormat(" attackVictimDist={:.4f} attackVictimLos={}",
+                creature.GetExactDist(target), creature.IsWithinLOSInMap(target));
+        if (creature.IsInMap(&victim) && creature.InSamePhase(&victim))
+        {
+            auto event = ApproachContact(t, victim, creature, "engage");
+            event.s += " " + targets;
+            _trace.events.push_back(std::move(event));
+        }
+        else
+            _trace.events.push_back({t, "approachContact", victim.GetGUID().GetRawValue(), guid,
+                static_cast<std::int64_t>(creature.GetSpawnId()), std::move(targets), "engage"});
+    }
 }
 
 void DcLabRecorder::OnPhase(std::uint64_t leader, std::uint32_t from, std::uint32_t to, std::uint32_t /*nowMs*/)

@@ -47,6 +47,102 @@ instance between runs instead of re-provisioning.
    - the trace in `lab_traces/<lr-id>.jsonl`;
    - one chat line to the issuer, and a matrix when the batch ends.
 
+### Starting at a decision
+
+Omit `combatStart` for normal navigation. To skip the approach, supply the exact
+`party` positions `[x,y,z,facing]` in slot order. `healthPct` and `manaPct`
+are optional arrays in the same order (default full, zero mana allowed; not
+rage or energy). Use distinct kept native spawns in `engaged` and `idle`.
+Each engaged actor takes `spawn`, `pos`, optional `healthPct`, and optional
+`threat` in slot order. One slot must have the unique highest threat; it gets
+the initial victim. Default: 250 on the tank only. Positive tank threat on
+any engaged mob starts the fight with the tank's release delay already
+elapsed. O2 exempts only the mobs with that threat (`combatStartLead`),
+not other staged mobs or new pulls. `firstDmg` still records actual hits.
+`engaged: []` with at least one idle spawn starts before contact.
+Idle spawns must be at home. No puppet or `seedTarget`.
+Read `combatStartParty`, `combatStartThreat` and
+`combatStartRelease` to check the resulting state; gear, cooldown history and
+old AI orders are not replayed.
+
+For an assisted movement comparison, add `combatStart.approach`, e.g.
+`[{"slot":1,"durationMs":1100,"path":[[1618.1254,864.7098,9.813212]]}]`.
+Each listed slot follows one recorded ground path from its staged position
+(omit the origin, 1–128 points, constant speed, at most 10 seconds). Only
+those slots withhold engine actions, **including heals**, until their own
+spline finishes. Other bots, enemies, combat and the clock run normally.
+Compare `approachLaunch`, `approachSample`, `approachContact`, `approachVeto`
+and `approachHandback` with the actual engage events. A join before handback
+is assisted, not evidence the bot chose that move. An interrupted path is an
+error, not a successful replay. See `calibration/outside-adds/zf-theka-direct`
+and `zf-theka-flee` for a paired example.
+
+Keep the party, seed and `combatStart` the same across a comparison, changing
+only `approach`. Omit it for normal AI or supply the selected paths for
+forced playback. A path bypasses the bot's movement decisions; it cannot
+tell you whether the bot would have chosen that route.
+
+`tools/lab_trace.py TRACE` shows the launch, handback, first
+bystander contact and timing against the staged enemies. Negative deltas
+mean engagement came before a `creatureDeath` hook. The older
+`death` edge is a sampled absence (nominally every 250 ms, including
+despawns), not an exact kill timestamp. Overlapping time windows leave
+the order unknown. Scenario pack labels are not DB links. Range, LOS,
+nearest member, waypoint and hook victim describe conditions at engagement,
+not whether proximity, assistance or a linked pack caused it. `--timeline`
+includes the proposed points and action vetoes. A setup mismatch or
+interrupted spline invalidates the replay, even if the pack died.
+
+### Try the ZF pair without a server
+
+Does the Witch Doctor join **during the priest's retreat**, or later?
+From the module root, with Python 3.8+ and no packages:
+
+```sh
+python3 tools/lab_trace.py lab/samples/zf-theka-direct.jsonl
+python3 tools/lab_trace.py lab/samples/zf-theka-flee.jsonl
+python3 tools/lab_trace.py lab/samples/zf-theka-flee.jsonl --frame 0.676
+python3 tools/test_lab_trace.py
+```
+
+Read `STAGED APPROACH`. Both runs started with 500 tank threat on the
+Shadowcaster and an idle Witch Doctor. Times are from the live event hooks:
+
+| Recording | First non-tank hit | Shadowcaster died | Witch Doctor engaged |
+| --- | --- | --- | --- |
+| `direct` (AI) | 0.230 s | 0.250 s | Warrior at 3.239 s |
+| `flee` (prescribed) | 0.268 s | 0.270 s | Priest at 0.637 s |
+
+The Witch Doctor engaged **after** the kill in both recordings. In `flee`
+it joined during the retreat, before handback at 1.400 s. The 0.676 s
+frame already shows the warrior as its victim. Use the engagement event,
+not the next frame, to identify the first victim.
+
+Add `--timeline` to inspect the held actions and 11 movement samples.
+The last sample has `gap=0 finalized=true`. Spline elapsed time (1,101 ms)
+and the recorder clock are different clocks. The tests check the recorded
+positions against the single straight segment in the scenario.
+
+These are anonymized excerpts from one live batch, not full runs for
+rescoring. They retain the five bots, two relevant creatures, selected
+frames and events. Both full runs timed out on `pack:bend` at 55 s. O2
+also flagged later attacks on a Scarab and a different Shadowcaster.
+The scenarios expect O2 and O10 to pass; successful playback alone is
+not a passing calibration.
+
+To repeat in game, set `DungeonClear.Lab.MaxParties = 1` to reuse one
+party and run the two scenarios together:
+
+```text
+.dc lab batch calibration/outside-adds/zf-theka-* seed=73184
+```
+
+Inspect each new `lab_traces/<lr-id>.jsonl` with the same viewer. Look for
+no launch in `direct`, and a priest launch, finalized arrival and matching
+handback in `flee`. The seed does not fix combat rolls or creature levels:
+the Shadowcaster had 299/3,741 HP in `direct` and 288/3,603 HP in `flee`.
+A different first victim does not by itself mean playback failed.
+
 ## Reading results
 
 ```

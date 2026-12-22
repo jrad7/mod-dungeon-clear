@@ -105,6 +105,11 @@ private:
     void TickStaging();
     void TickSettling();
     void TickStarting();
+    std::string ApplyCombatStart(Player* tank);
+    std::string TickApproach();
+    void StopApproach();
+    void SampleNativeApproach();
+    void SampleApproachContacts(Player const& mover, char const* source);
     void TickRunning(std::uint32_t diff);
     void Score(std::string const& end);
     void Abandon(std::string const& why);
@@ -149,6 +154,14 @@ private:
     std::unique_ptr<DcLabPuppet> _puppet;
     std::set<ObjectGuid> _masterless;
     bool _prepared = false;  // per-run Starting preparation done
+    struct ReplayMove
+    {
+        std::size_t index;
+        ObjectGuid mover;
+        std::uint32_t spline;
+    };
+    std::vector<ReplayMove> _moves;
+    std::uint32_t _nextApproachSampleMs = 0;
     // The objective boss of the run in flight, and whether this party must
     // retire: once a run kills its objective, the instance's encounter state
     // says done — DC would read every later run here as "all cleared" — and a
