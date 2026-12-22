@@ -5,6 +5,7 @@
 
 #include "DcPartyWideChain.h"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -179,18 +180,36 @@ namespace
         return DcPartyWideChain::StepOutcome::Running;
     }
 
+    bool OnVerifiedLanding(Player const* bot, EventStep const& step)
+    {
+        return step.IsVerifiedPartyLanding(bot->GetPositionX(), bot->GetPositionY(),
+                                           bot->GetPositionZ(), bot->isMoving() || bot->IsFalling());
+    }
+
     DcPartyWideChain::StepOutcome DriveJump(Player* bot, DungeonEvent const& ev, EventStep const& step,
                                             DcChainState& st, uint32 now)
     {
+        bool const verify = step.partyJumpLandingMaxZ.has_value();
         float const radius = step.radius > 0.0f ? step.radius : DC_CHAIN_MOVE_RADIUS;
-        if (Within(bot, step.x, step.y, step.z, radius))
+        if (!verify && Within(bot, step.x, step.y, step.z, radius))
             return DcPartyWideChain::StepOutcome::Done;
-        // While the arc is in flight the bot reads as moving — never re-issue
-        // (MoveJump would restart the arc and never land).
-        if (bot->isMoving())
+        // Reissuing in flight restarts the arc. On a verified jump also wait
+        // for a fall to finish before deciding whether a retry is possible.
+        if (bot->isMoving() || (verify && bot->IsFalling()))
             return DcPartyWideChain::StepOutcome::Running;
+        if (verify && st.wedges >= DC_CHAIN_MAX_WEDGES)
+            return DcPartyWideChain::StepOutcome::Stalled;
         if (st.jumpIssuedMs && now - st.jumpIssuedMs < DC_CHAIN_JUMP_RETRY_MS)
             return DcPartyWideChain::StepOutcome::Running;  // settling after the landing
+        if (verify)
+        {
+            // Re-stage on the takeoff pad before attempting another arc.
+            // If it is no longer reachable, the authored step timeout stalls
+            // the crossing instead of launching from the wrong floor.
+            EventStep const& takeoff = ev.steps[st.stepIndex - 1];
+            if (DriveMoveTo(bot, takeoff) != DcPartyWideChain::StepOutcome::Done)
+                return DcPartyWideChain::StepOutcome::Running;
+        }
         if (st.jumpIssuedMs)
         {
             ++st.wedges;
@@ -293,6 +312,14 @@ DcPartyWideChain::StepOutcome DcPartyWideChain::DriveStep(Player* bot, Playerbot
     if (!bot || !botAI)
         return StepOutcome::Stalled;
     uint32 const now = getMSTime();
+    if (ev.VerifiedPartyJump())
+    {
+        bool const landed = step.partyJumpLandingMaxZ && OnVerifiedLanding(bot, step);
+        StepOutcome const outcome =
+            CheckVerifiedStep(st, step, now, DungeonEventExecutor::EventStaleGapMs(), landed);
+        if (outcome != StepOutcome::Running)
+            return outcome;
+    }
     if (HandleFall(bot, ev, st, st.stepIndex, now))
         return StepOutcome::Fell;
     switch (step.kind)
@@ -330,36 +357,49 @@ bool DcPartyWideChain::DriveFollower(Player* bot, PlayerbotAI* botAI, AiObjectCo
     }
     if (!st.ev)
         return false;
-    if (!live && (st.done || st.startedMs == 0))
+    EventStep const* const landing = st.ev->VerifiedPartyJump();
+    if (!live && (landing || st.done || st.startedMs == 0))
     {
-        // The leader has moved on and we never started (or already finished):
-        // nothing left to drive. Keep the record so a late signal cannot
-        // re-adopt a finished chain in the same instance.
+        // No active crossing to own. Legacy chains may finish after the leader
+        // leaves; a verified crossing never hands off an unfinished jump.
+        // Keep the record so a late signal cannot re-adopt a finished chain.
         return false;
     }
-    if (st.done)
-        return false;
     if (!leader || leader->GetMapId() != bot->GetMapId())
         return false;
 
     DungeonEvent const& ev = *st.ev;
+    if (st.done)
+    {
+        if (!landing)
+            return false;
+        if (OnVerifiedLanding(bot, *landing))
+            return true;  // wait on the shelf, not on an ordinary follow slot
+        st.done = false;
+        st.stepIndex = static_cast<uint32>(ev.steps.size() - 1);
+        st.BeginStep(now);
+    }
 
     // Not yet released: hold where we stand. Follow-tank would otherwise walk us
     // after the leader onto the off-mesh rim via MoveFollow — the clip.
     if (st.startedMs == 0)
     {
-        std::vector<Player*> const bots = FollowerBots(leader);
-        size_t idx = bots.size();
-        for (size_t i = 0; i < bots.size(); ++i)
-            if (bots[i] == bot)
-            {
-                idx = i;
-                break;
-            }
-        DcChainRelease::Ahead const ahead =
-            idx == 0 || idx >= bots.size() ? LeaderAhead(leader, ev) : FollowerAhead(bots[idx - 1], ev);
-        if (!DcChainRelease::MayStart(ahead, DcChainRelease::ReleaseAfterStep(ev), now,
-                                      DC_CHAIN_SPACING_MS))
+        bool released;
+        if (landing)
+        {
+            DcChainState const* const tank = StateOf(leader);
+            released = tank && DcChainRelease::MayStartVerifiedJump(*tank, ev, bot->GetInstanceId());
+        }
+        else
+        {
+            std::vector<Player*> const bots = FollowerBots(leader);
+            auto const self = std::find(bots.begin(), bots.end(), bot);
+            DcChainRelease::Ahead const ahead = self == bots.begin() || self == bots.end()
+                ? LeaderAhead(leader, ev) : FollowerAhead(*(self - 1), ev);
+            released = DcChainRelease::MayStart(ahead, DcChainRelease::ReleaseAfterStep(ev), now,
+                                                DC_CHAIN_SPACING_MS);
+        }
+        if (!released)
         {
             DcMovement::StopBot(bot, DcMovement::Stop::Hold);
             return true;
@@ -368,10 +408,9 @@ bool DcPartyWideChain::DriveFollower(Player* bot, PlayerbotAI* botAI, AiObjectCo
         st.stepIndex = 0;
         st.BeginStep(now);
         LOG_INFO("playerbots.dungeonclear",
-                 "[DC:{}] chain '{}': released (follower {} of {}) — running the chain from "
-                 "({:.1f},{:.1f},{:.1f})",
-                 bot->GetName(), ev.name, idx + 1, bots.size(), bot->GetPositionX(),
-                 bot->GetPositionY(), bot->GetPositionZ());
+                 "[DC:{}] chain '{}': follower released from ({:.1f},{:.1f},{:.1f})",
+                 bot->GetName(), ev.name, bot->GetPositionX(), bot->GetPositionY(),
+                 bot->GetPositionZ());
     }
 
     // Skip the leader-only steps.
@@ -383,7 +422,7 @@ bool DcPartyWideChain::DriveFollower(Player* bot, PlayerbotAI* botAI, AiObjectCo
         LOG_INFO("playerbots.dungeonclear",
                  "[DC:{}] chain '{}': complete after {}s ({} fall(s))",
                  bot->GetName(), ev.name, (now - st.startedMs) / 1000, st.falls);
-        return false;
+        return landing != nullptr;
     }
 
     EventStep const& step = ev.steps[st.stepIndex];
@@ -400,6 +439,13 @@ bool DcPartyWideChain::DriveFollower(Player* bot, PlayerbotAI* botAI, AiObjectCo
                       bot->GetName(), ev.name, st.stepIndex - 1, st.stepIndex);
             return true;
         case StepOutcome::Stalled:
+            if (landing)
+            {
+                // Hold the follower until the leader's required crossing
+                // times out. Ordinary follow cannot finish this jump.
+                DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+                return true;
+            }
             // A chain with a fall volume escalates through the fall ladder
             // (retry from the start, finalise after maxFalls) rather than
             // sitting on a rock. Otherwise hand ourselves to the straggler net:
@@ -440,6 +486,19 @@ bool DcPartyWideChain::StragglersResolved(Player* leader, DungeonEvent const& ev
     if (allDone)
         return true;
     return nowMs - st.arrivedMs >= DC_CHAIN_STRAGGLER_MS;
+}
+
+bool DcPartyWideChain::AllFollowersLanded(Player* leader, EventStep const& landing)
+{
+    Group* group = leader->GetGroup();
+    for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member != leader && member->IsInWorld() && member->GetMap() == leader->GetMap() &&
+            member->IsAlive() && GET_PLAYERBOT_AI(member) && !OnVerifiedLanding(member, landing))
+            return false;
+    }
+    return true;
 }
 
 void DcPartyWideChain::FinishFollowerChains(Player* leader, DungeonEvent const& ev)

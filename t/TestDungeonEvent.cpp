@@ -923,14 +923,14 @@ TEST(DungeonEventRegistryTest, WailingCavernsSerpentisDropEventShape)
     // 1. settle on the jump lip.
     EXPECT_EQ(e->steps[0].kind, EventStepKind::MoveTo);
     EXPECT_FLOAT_EQ(e->steps[0].x, -290.65567f);
-    EXPECT_FLOAT_EQ(e->steps[0].radius, 3.0f);
+    EXPECT_FLOAT_EQ(e->steps[0].radius, 1.5f);
 
     // 2. leap onto the landing shelf.
     EXPECT_EQ(e->steps[1].kind, EventStepKind::Jump);
     EXPECT_FLOAT_EQ(e->steps[1].x, -285.45773f);
     EXPECT_FLOAT_EQ(e->steps[1].y, 4.021016f);
     EXPECT_FLOAT_EQ(e->steps[1].z, -63.919395f);
-    EXPECT_FLOAT_EQ(e->steps[1].radius, 5.0f);
+    EXPECT_FLOAT_EQ(e->steps[1].radius, 2.5f);
 }
 
 // Wailing Caverns return-fall (event 3): off Verdan's shelf down the narrow hole

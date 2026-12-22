@@ -17,10 +17,9 @@
 // (BossRosterRegistry, encounterIndex 5 — shared with Serpentis; the
 // objective-before-boss tie-break runs it first). Boss-nav drives the tank to
 // the lip exactly as to any boss — the lip is on the approach-side mesh, so it
-// IS reachable — and the event then jumps the one off-mesh leg. Once landed the
-// bot is on Serpentis's island and stock nav walks it the rest of the way; the
-// objective latches and the clear advances to Serpentis (bit 5) and Verdan
-// (bit 6).
+// IS reachable — and the event then drives each bot across the one off-mesh leg.
+// Only when all living bots are on the shelf does the clear advance to
+// Serpentis (bit 5) and Verdan (bit 6).
 //
 // Coords are from in-game observation (a GM stood at the jump): the lip is the
 // edge the player leaps from, the landing a few yards onto the lower shelf
@@ -45,18 +44,19 @@ void RegisterWailingCavernsEvents(std::vector<DungeonEvent>& out)
     constexpr float WC_LAND_X = -285.45773f;
     constexpr float WC_LAND_Y = 4.021016f;
     constexpr float WC_LAND_Z = -63.919395f;
+    constexpr float WC_LAND_MAX_Z = -62.0f;
 
     out.push_back(
         EventBuilder(43, 1, "Drop to Lord Serpentis")
             .Anchored(/*encounterIndex*/ 5)
             .Persistent()
-            // 1. Settle exactly on the lip (the objective's arrive radius may
-            //    leave the tank a few yards off — too far off and the leap
-            //    misses the shelf).
-            .MoveTo(WC_LIP_X, WC_LIP_Y, WC_LIP_Z, /*radius*/ 3.0f)
-            // 2. Leap the off-mesh gap onto Serpentis's shelf. Done once landed;
-            //    stock boss-nav then carries the bot to Serpentis.
-            .Jump(WC_LAND_X, WC_LAND_Y, WC_LAND_Z, /*radius*/ 5.0f)
+            .PartyWide()
+            .MoveTo(WC_LIP_X, WC_LIP_Y, WC_LIP_Z, /*radius*/ 1.5f).Timeout(20000)
+            // The takeoff is only 11yd from the landing, across disconnected
+            // mesh. Neither ordinary follow nor the 15yd straggler check can
+            // get a bot off the lip. Keep the chain in charge until each lands.
+            .Jump(WC_LAND_X, WC_LAND_Y, WC_LAND_Z, /*radius*/ 2.5f)
+            .VerifyPartyJumpBelow(WC_LAND_MAX_Z).Timeout(45000)
             .Build());
 
     // --- The finale: ESCORT the DISCIPLE OF NARALEX, ANCHORED + PERSISTENT ---
