@@ -11,13 +11,13 @@
 #include <string_view>
 #include <vector>
 
-#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 
 // Invariants of the settings table itself. The resolution CHAIN
 // (override -> heroic conf -> heroic default -> conf -> default) needs a live
 // sConfigMgr and a Player on a heroic map, so it is exercised at runtime rather
-// than here; what these pin is the data the chain reads, which is where an
-// authoring mistake would actually land.
+// than here. The GUID-only override test also exercises the real settings API
+// shared by the chat action, addon and the recovery decision.
 
 namespace
 {
@@ -38,6 +38,35 @@ namespace
                 out.push_back(&d);
         return out;
     }
+}
+
+TEST(DcSettingsRegistryTest, CorpseRunOverrideIsScopedToItsOwnerAndResetDoesNotChangeOtherSettings)
+{
+    struct Run
+    {
+        ObjectGuid owner;
+        ~Run() { DcSettings::ClearRun(owner); }
+    };
+    Run const first{ObjectGuid::Create<HighGuid::Player>(0x7fff'ff01)};
+    Run const second{ObjectGuid::Create<HighGuid::Player>(0x7fff'ff02)};
+    auto const* row = FindDcSetting("CorpseRunRecovery");
+    ASSERT_NE(row, nullptr);
+
+    ASSERT_TRUE(DcSettings::SetOverride(first.owner, row->key, 1));
+    ASSERT_TRUE(DcSettings::SetOverride(second.owner, row->key, 0));
+    ASSERT_TRUE(DcSettings::SetOverride(first.owner, "PostCombatRez", 0));
+    ASSERT_TRUE(DcSettings::SetOverride(first.owner, "PreventBotRelease", 1));
+    EXPECT_TRUE(DcSettings::GetBool(first.owner, row->key));
+    EXPECT_FALSE(DcSettings::GetBool(second.owner, row->key));
+    EXPECT_EQ(DcSettings::GetEffectiveRaw(first.owner, *row), 1.0);
+    EXPECT_EQ(DcSettings::GetEffectiveRaw(second.owner, *row), 0.0);
+    EXPECT_FALSE(DcSettings::GetBool(first.owner, "PostCombatRez"));
+
+    DcSettings::ResetOverride(first.owner, row->key);
+    EXPECT_EQ(DcSettings::GetEffectiveRaw(first.owner, *row), DcSettings::GetEffectiveRaw(ObjectGuid::Empty, *row));
+    EXPECT_FALSE(DcSettings::GetBool(second.owner, row->key));
+    EXPECT_FALSE(DcSettings::GetBool(first.owner, "PostCombatRez"));
+    EXPECT_TRUE(DcSettings::GetBool(first.owner, "PreventBotRelease"));
 }
 
 TEST(DcSettingsRegistryTest, SentinelMeansNoHeroicLayer)

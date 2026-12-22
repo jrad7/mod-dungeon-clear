@@ -36,10 +36,13 @@ While enabled, the tank bot handles a run end to end:
 - **Resting** between fights, tracking playerbots' own eat and drink thresholds.
 - **Party support**: followers stay with the tank, healers reposition to keep the
   tank in line of sight, and the group regroups after a fight pulls it apart.
-- **Death recovery**: when a member dies and a living Priest, Paladin, Shaman, or
-  Druid remains, the run holds while they resurrect the fallen and resumes once
-  everyone is back up, instead of ending on the first death (`DungeonClear.PostCombatRez`).
-  The run still ends on a full wipe, with no living resurrector, or on timeout.
+- **Death recovery**: with `DungeonClear.PostCombatRez`, a living resurrector
+  raises the fallen before the party continues. In five-player dungeons,
+  party-selectable corpse-run recovery can send one dead resurrection-capable
+  follower back through the portal when no living member can resurrect and
+  at least one bot survived. The party meets and escorts the returning bot,
+  then ordinary resurrection takes over. Full wipes and raids use their normal
+  handling.
 
 **Heroic difficulty** is supported: the tank pulls more carefully, several
 settings carry their own heroic values, and a few events fire only on heroic.
@@ -72,6 +75,7 @@ session, so it needs no group.)
 | `.dc pause` | `dc pause` / `dungeon clear pause` | Soft-stop in place; resume with the same command. |
 | `.dc skip` | `dc skip` | Skip the current objective if the tank is stalled. |
 | `.dc pull` | `dc pull` / `dungeon clear pull` | Cycle the pull mode. |
+| `.dc corpserun on\|off` | `dc corpserun on\|off` | Select corpse-run recovery for this run; requires post-combat resurrection. |
 | `.dc status` | `dc status` | Print the current run status. |
 | `.dc bosses` | `dc bosses` | List the dungeon's bosses and kill state. |
 | `.dc go <boss>` | | Route directly to a named boss. |
@@ -150,6 +154,11 @@ ones: loot quality floor, rest health and mana targets, and the Dynamic pull
 tuning. See the
 [Configuration reference](https://github.com/jrad7/mod-dungeon-clear/wiki/Configuration)
 wiki page.
+
+`DungeonClear.CorpseRunRecovery` is the server setting for corpse-run recovery.
+The addon Settings panel and `.dc corpserun on|off` can override it for the
+party until the run ends. Switching it off during a corpse run hands control
+back to normal death handling; `.dc off` stops the run itself.
 
 Any setting can be given a **heroic-difficulty value** by appending `.Heroic` to
 its name (`DungeonClear.PullDynamicMaxLeeroyMobs.Heroic = 2`), which applies
