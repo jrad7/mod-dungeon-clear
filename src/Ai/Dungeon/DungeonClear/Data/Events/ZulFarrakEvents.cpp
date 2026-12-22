@@ -96,8 +96,10 @@ namespace
     // the last wave. Bly offers his gossip only from here on.
     constexpr uint32 ZF_PHASE_CREW_GATHERED = 9;
     // The crew normally reaches the gathering spot within seconds of the last
-    // wave dying. Don't hold the party longer when it can't.
-    constexpr uint32 ZF_CREW_GATHER_WAIT_MS = 15000;
+    // wave dying, and the wait ends as soon as it does. The bound has to outlast
+    // a patrol fight on the walk: Weegli stands still in combat, so a shorter
+    // wait would let the gossip reach him early with Bly still off his path.
+    constexpr uint32 ZF_CREW_GATHER_WAIT_MS = 60000;
     // Lead time between gossiping Weegli (door) and Bly (fight) — enough that
     // Bly's faction-flip of the crew can't catch Weegli mid-walk (live-verified).
     constexpr uint32 ZF_WEEGLI_LEAD_MS = 10000;  // 10 s
