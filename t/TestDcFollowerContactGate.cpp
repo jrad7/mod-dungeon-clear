@@ -6,6 +6,7 @@
 #include "gtest/gtest.h"
 
 #include "DcFollowerContactGate.h"
+#include "DcLootPolicy.h"
 
 using namespace DcFollowerContactGate;
 
@@ -98,6 +99,38 @@ TEST(DcFollowerContactGate, OnlyIdleAggressiveAttackableCreaturesCanBlockLoot)
     }
 }
 
+TEST(DcFollowerContactGate, PendingCorpseHoldDoesNotApplyToAnExplicitChestApproach)
+{
+    Episode gate;
+    Pack const pack{1, 2, 3};
+    ObjectGuid const corpse{HighGuid::Unit, 641, 1u};
+    ObjectGuid const chest{HighGuid::GameObject, 2843, 1u};
+    ASSERT_EQ(gate.EvaluateExposure(pack, 1000, false), Decision::Hold);
+    auto deferred = [&](ObjectGuid const& target)
+    {
+        return GuardsLootTarget(target) && gate.RetryDeferred(pack, 1001, false);
+    };
+    EXPECT_FALSE(deferred(chest));
+    EXPECT_TRUE(deferred(corpse));
+}
+
+TEST(DcFollowerContactGate, CorpseSkipExpiresOnTimeAcrossClockRollover)
+{
+    constexpr uint32 justBeforeWrap = 0xFFFF'FFF0u;
+    uint32 const expiry = DcLootPolicy::SkipExpiry(justBeforeWrap, 60'000);
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(justBeforeWrap, expiry));
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(0u, expiry));
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(59'983u, expiry));
+    EXPECT_TRUE(DcLootPolicy::SkipExpired(59'984u, expiry));
+
+    uint32 const atSentinel = DcLootPolicy::SkipExpiry(justBeforeWrap, 16);
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(0u, atSentinel));
+    EXPECT_TRUE(DcLootPolicy::SkipExpired(1u, atSentinel));
+    uint32 const sticky = DcLootPolicy::SkipExpiry(justBeforeWrap, DcLootPolicy::LOOT_SKIP_STICKY);
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(justBeforeWrap, sticky));
+    EXPECT_FALSE(DcLootPolicy::SkipExpired(60'000u, sticky));
+}
+
 TEST(DcFollowerContactGate, LootRetryDoesNotExtendDeadlineAndExpirySkipsCorpse)
 {
     Episode gate;
@@ -121,6 +154,16 @@ TEST(DcFollowerContactGate, DetectingTankLootYieldRechecksExposureAndSkipsImmedi
     EXPECT_TRUE(gate.RetryDeferred(pack, 1001, false));
     EXPECT_FALSE(gate.RetryDeferred(pack, 1001, true));
     EXPECT_EQ(gate.EvaluateExposure(pack, 1001, true), Decision::SkipTankYield);
+}
+
+TEST(DcFollowerContactGate, SkippingForTankYieldDoesNotSpendAContactHold)
+{
+    Episode gate;
+    Pack const pack{1, 2, 3};
+    EXPECT_EQ(gate.EvaluateExposure(pack, 1000, true), Decision::SkipTankYield);
+    EXPECT_FALSE(gate.RetryDeferred(pack, 1001, false));
+    EXPECT_EQ(gate.EvaluateExposure(pack, 9000, false), Decision::Hold);
+    EXPECT_EQ(gate.EvaluateExposure(pack, 15000, false), Decision::SkipTimeout);
 }
 
 TEST(DcFollowerContactGate, SamePackRenewsOnlyAfterTwelveSecondsWithoutExposure)
@@ -156,6 +199,16 @@ TEST(DcFollowerContactGate, DifferentInstanceDoesNotInheritTheRetryOrSpentBudget
     EXPECT_FALSE(gate.RetryDeferred(next, 1001, false));
     ASSERT_EQ(gate.EvaluateExposure(first, 7000, false), Decision::SkipTimeout);
     EXPECT_EQ(gate.EvaluateExposure(next, 7001, false), Decision::Hold);
+}
+
+TEST(DcFollowerContactGate, ReplacementTankDoesNotInheritRetryOrSpentBudget)
+{
+    Episode gate;
+    Pack const first{1, 2, 3}, replacement{4, 2, 3};
+    ASSERT_EQ(gate.EvaluateExposure(first, 1000, false), Decision::Hold);
+    EXPECT_FALSE(gate.RetryDeferred(replacement, 1001, false));
+    ASSERT_EQ(gate.EvaluateExposure(first, 7000, false), Decision::SkipTimeout);
+    EXPECT_EQ(gate.EvaluateExposure(replacement, 7001, false), Decision::Hold);
 }
 
 TEST(DcFollowerContactGate, ResetAtContactOrNewRunClearsRetryAndExpiredHold)

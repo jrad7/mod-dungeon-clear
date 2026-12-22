@@ -33,8 +33,25 @@ public:
     // 15s-yield timeout on loot that LOOKED takeable but didn't complete (a
     // momentary second looter on the corpse, or own loot not yet reached). There
     // the ttl just retries once rather than permanently abandon possibly-real
-    // loot. Sticky entries clear only with the whole list (DisableDungeonClear).
+    // loot. Sticky entries clear with the run's give-up list.
     static constexpr uint32 LOOT_SKIP_STICKY = 0u;
+
+    static constexpr uint32 SkipExpiry(uint32 now, uint32 ttlMs)
+    {
+        if (ttlMs == LOOT_SKIP_STICKY)
+            return LOOT_SKIP_STICKY;
+
+        // Keep a transient deadline from colliding with the sticky sentinel.
+        uint32 const expiry = now + ttlMs;
+        return expiry == LOOT_SKIP_STICKY ? 1u : expiry;
+    }
+
+    static constexpr bool SkipExpired(uint32 now, uint32 expiry)
+    {
+        // Deadlines are less than half the millisecond clock's range away.
+        // Compare the signed modular difference so an expiry can span rollover.
+        return expiry != LOOT_SKIP_STICKY && static_cast<int32>(now - expiry) >= 0;
+    }
 
     // --- Per-corpse loot give-up list ---------------------------------------
     // Prunes expired give-up entries and strips the still-live ones from the

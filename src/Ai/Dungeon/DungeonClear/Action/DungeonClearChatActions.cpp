@@ -358,9 +358,11 @@ bool DcOnAction::Execute(Event event)
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
             if (!memberAI)
                 continue;
-            // A new run cannot inherit a follower's held or spent loot budget,
+            // A new run cannot inherit a follower's loot holds or skips,
             // even when no follower action ran between dc off and dc on.
-            memberAI->GetAiObjectContext()->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().followerContact.Reset();
+            auto* memberContext = memberAI->GetAiObjectContext();
+            memberContext->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().followerContact.Reset();
+            memberContext->GetValue<std::map<ObjectGuid, uint32>&>(DcKey::LootSkip)->Get().clear();
             if (!DcRun::Of(memberAI).enabled)
                 continue;
             DcRun::Of(context).runWing = DcRun::Of(memberAI).runWing;

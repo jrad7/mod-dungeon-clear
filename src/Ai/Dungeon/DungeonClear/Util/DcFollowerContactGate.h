@@ -13,6 +13,7 @@
 #include <span>
 
 #include "G3D/Vector3.h"
+#include "ObjectGuid.h"
 
 namespace DcFollowerContactGate
 {
@@ -21,6 +22,13 @@ namespace DcFollowerContactGate
     constexpr std::uint32_t QuietMs = 2 * HoldMs;
 
     enum class Decision { Hold, SkipTimeout, SkipTankYield };
+
+    inline bool GuardsLootTarget(ObjectGuid const& target)
+    {
+        // Playerbots also uses "move to loot" for explicit chest requests.
+        // Guard only creature corpses, not that game-object command path.
+        return target.IsCreature();
+    }
 
     struct NoticeState
     {
@@ -72,14 +80,14 @@ namespace DcFollowerContactGate
 
         Decision EvaluateExposure(Pack pack, std::uint32_t now, bool tankWaitingForLoot)
         {
+            if (tankWaitingForLoot)
+                return Decision::SkipTankYield;
             if (!current || *current != pack || now - lastRisk >= QuietMs)
             {
                 current = pack;
                 firstRisk = now;
             }
             lastRisk = now;
-            if (tankWaitingForLoot)
-                return Decision::SkipTankYield;
             return ElapsedMs(now) < HoldMs ? Decision::Hold : Decision::SkipTimeout;
         }
 

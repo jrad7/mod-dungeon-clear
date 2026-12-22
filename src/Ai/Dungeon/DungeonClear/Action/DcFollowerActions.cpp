@@ -24,6 +24,7 @@
 #include "GameObject.h"
 #include "Group.h"
 #include "Log.h"
+#include "LootObjectStack.h"
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
@@ -218,6 +219,8 @@ namespace
                 episode.Reset();
                 return MoveStock(event);
             }
+            if (!GuardsLootTarget(context->GetValue<LootObject>(DcKey::Stock::LootTarget)->Get().guid))
+                return MoveStock(event);
 
             auto const& pull = tankContext->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
             bool const tagging = pull.phase == DcPullPhase::Forming || pull.phase == DcPullPhase::Advancing;
@@ -240,9 +243,11 @@ namespace
             uint32 const now = getMSTime();
             uint32 const lootYieldStart =
                 tankContext->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().lootYieldStartMs;
-            bool const tankWaitingForLoot = !tagging && !tank->isMoving() && lootYieldStart != 0 &&
+            // The advance rung owns this timer; an unexpired timer while the
+            // tank is stationary is a yield signal, not its current action.
+            bool const lootYieldOpen = !tagging && !tank->isMoving() && lootYieldStart != 0 &&
                 now - lootYieldStart < DC_LOOT_YIELD_TIMEOUT_MS;
-            if (episode.RetryDeferred(pack, now, tankWaitingForLoot))
+            if (episode.RetryDeferred(pack, now, lootYieldOpen))
                 return false;
 
             uint32 const oldMove = bot->movespline->GetId();
@@ -258,7 +263,7 @@ namespace
                 return moved;
 
             uint32 const evaluatedAt = getMSTime();
-            auto const decision = episode.EvaluateExposure(pack, evaluatedAt, tankWaitingForLoot);
+            auto const decision = episode.EvaluateExposure(pack, evaluatedAt, lootYieldOpen);
             bot->StopMoving();
             bot->GetMotionMaster()->Clear(false);
             DcMovement::ReleaseMoveLock(bot);
@@ -266,10 +271,11 @@ namespace
             ResetDuration();
 
             auto const* reason = decision == Decision::Hold ? "hold" :
-                decision == Decision::SkipTimeout ? "skip (timeout)" : "skip (tank waiting for loot)";
-            DC_PULL_TRACE("[DC:{}] follower loot contact: {} move to loot, blocker {} {}, wait {}ms",
-                          bot->GetName(), reason, blocker->GetEntry(), blocker->GetGUID().ToString(),
-                          episode.ElapsedMs(evaluatedAt));
+                decision == Decision::SkipTimeout ? "skip (timeout)" : "skip (loot-yield timer active)";
+            uint32 const elapsed = decision == Decision::SkipTankYield ? evaluatedAt - lootYieldStart :
+                episode.ElapsedMs(evaluatedAt);
+            DC_PULL_TRACE("[DC:{}] follower loot contact: {} move to loot, blocker {} {}, timer {}ms",
+                          bot->GetName(), reason, blocker->GetEntry(), blocker->GetGUID().ToString(), elapsed);
             if (decision != Decision::Hold)
             {
                 // The tank cannot make contact while waiting for this corpse,

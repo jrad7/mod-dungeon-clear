@@ -133,9 +133,10 @@ DungeonClear.LootMinQuality = 0
 
 #
 #    DungeonClear.GuardFollowerLoot
-#        In non-raid dungeon clears, followers defer exposed loot walks until
-#        the tank makes contact. If the tank is waiting on loot, or a walk is
-#        still exposed after six seconds, temporarily skip that loot instead.
+#        In non-raid dungeon clears, followers defer exposed walks to corpses
+#        before the tank makes contact. If the tank's loot-yield timer is active
+#        or a walk is still exposed after six seconds, skip that corpse for up
+#        to 60 seconds. Game objects use the stock movement.
 #
 #        Default: 1 (enabled)
 #
