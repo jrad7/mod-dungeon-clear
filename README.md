@@ -41,8 +41,8 @@ While enabled, the tank bot handles a run end to end:
   party-selectable corpse-run recovery can send one dead resurrection-capable
   follower back through the portal when no living member can resurrect and
   at least one bot survived. The party meets and escorts the returning bot,
-  then ordinary resurrection takes over. Full wipes and raids use their normal
-  handling.
+  then ordinary resurrection takes over. Full wipes, raids and The Oculus
+  use their normal handling.
 
 **Heroic difficulty** is supported: the tank pulls more carefully, several
 settings carry their own heroic values, and a few events fire only on heroic.
@@ -156,9 +156,13 @@ tuning. See the
 wiki page.
 
 `DungeonClear.CorpseRunRecovery` is the server setting for corpse-run recovery.
-The addon Settings panel and `.dc corpserun on|off` can override it for the
-party until the run ends. Switching it off during a corpse run hands control
-back to normal death handling; `.dc off` stops the run itself.
+Unset behaves as `0`. Use `dc corpserun on|off` in party chat or
+`.dc corpserun on|off` to override it for the current run. The selection is
+cleared when the run ends, including after an automatic disable; select it
+again after `dc on` if needed. Switching recovery off during a corpse run
+hands control back to normal death handling; `.dc off` stops the run itself.
+The server settings protocol carries the key, but the companion addon needs
+an allowlist entry to display it in its Settings panel.
 
 Any setting can be given a **heroic-difficulty value** by appending `.Heroic` to
 its name (`DungeonClear.PullDynamicMaxLeeroyMobs.Heroic = 2`), which applies
