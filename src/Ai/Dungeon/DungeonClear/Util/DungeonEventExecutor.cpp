@@ -13,17 +13,21 @@
 #include <unordered_set>
 #include <vector>
 
+#include "CellImpl.h"
 #include "CombatManager.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GameObjectData.h"
 #include "GossipDef.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFormGate.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 #include "Log.h"
@@ -81,7 +85,10 @@ namespace
     // Past it the relocation fires and DropCombatLeftBehind cleans up, which is a
     // better outcome than either stalling or teleporting instantly.
     constexpr uint32 DC_RELOCATION_COMBAT_HOLD_MS = 60000;
+}
 
+uint32 DungeonEventExecutor::EventStaleGapMs()
+{
     // Gap after which a Drive call reads as a FRESH activation rather than a
     // tick-to-tick continuation.
     //
@@ -100,12 +107,13 @@ namespace
     // So derive the threshold from the same config the throttle uses, and give it
     // 2x headroom: a gap only means "lapsed" if it is longer than any tick stock
     // playerbots can legitimately hand us.
-    uint32 EventStaleGapMs()
-    {
-        uint32 const slowestTick = std::max<uint32>(DC_PB_CONFIG(PassiveDelay, passiveDelay),
-                                                    DC_PB_CONFIG(ReactDelay, reactDelay) * 30u);
-        return std::max<uint32>(DC_EVENT_STALE_FLOOR_MS, slowestTick * 2u);
-    }
+    uint32 const slowestTick = std::max<uint32>(DC_PB_CONFIG(PassiveDelay, passiveDelay),
+                                                DC_PB_CONFIG(ReactDelay, reactDelay) * 30u);
+    return std::max<uint32>(DC_EVENT_STALE_FLOOR_MS, slowestTick * 2u);
+}
+
+namespace
+{
     // How far out WaitForSpawn / KillCreature scan for the named creature.
     constexpr float DC_EVENT_CREATURE_SCAN = 250.0f;
 
@@ -270,7 +278,20 @@ namespace
             return StepResult::Done;
         DungeonEvent const* ev = DungeonEventRegistry::Find(bot->GetMapId(), prog.eventId);
         DcChainState& st = context->GetValue<DcChainState&>(DcKey::ChainState)->Get();
-        if (!ev || !DcPartyWideChain::StragglersResolved(bot, *ev, st, nowMs))
+        if (!ev)
+            return StepResult::Running;
+        if (step.partyJumpLandingMaxZ)
+        {
+            // Publish the tank's landing so followers can start their own jumps.
+            // A timed-out follower is not across; let the step stall, not port it.
+            if (!st.arrivedMs)
+                st.arrivedMs = nowMs;
+            if (!DcPartyWideChain::AllFollowersLanded(bot, step))
+                return StepResult::Running;
+            st.done = true;
+            return StepResult::Done;
+        }
+        if (!DcPartyWideChain::StragglersResolved(bot, *ev, st, nowMs))
             return StepResult::Running;
         float lx = step.x, ly = step.y, lz = step.z;
         if (step.kind == EventStepKind::RawPath && !step.path.empty())
@@ -873,9 +894,7 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
             // nearby. Used by the conditional room-aggro fold-in (milestone 3),
             // where the event preempts above the engage triggers so the party
             // actually fights. `count` is approximated as "any alive blocks".
-            float const search = step.radius > 0.0f ? step.radius : DC_EVENT_CREATURE_SCAN;
-            Creature* c = bot->FindNearestCreature(step.creatureEntry, search, /*alive*/ true);
-            return c ? StepResult::Running : StepResult::Done;
+            return FindKillTarget(bot, step) ? StepResult::Running : StepResult::Done;
         }
 
         case EventStepKind::ClearRadius:
@@ -1983,28 +2002,44 @@ bool DungeonEventExecutor::PullOwningEventHoldsTheApproach(Player* bot, AiObject
     return ev && ev->ownsThePull && !ev->yieldsTheApproach;
 }
 
-bool DungeonEventExecutor::ActiveEngageStep(AiObjectContext* context, uint32& outEntry,
-                                            float& outSearchRadius, bool anyStep)
+Creature* DungeonEventExecutor::FindKillTarget(Player* bot, EventStep const& step,
+                                              bool requireReachable)
+{
+    float range = step.radius > 0.0f ? step.radius : DC_EVENT_CREATURE_SCAN;
+    auto eligible = [&](Creature* candidate)
+    {
+        // A deliberate seek may walk a detour; the route still has to end on
+        // the candidate's level.
+        return !requireReachable ||
+               DcEngageGeometry::IsEngageReachable(bot, candidate, /*requireDirect*/ false);
+    };
+    auto check = [&](Creature* candidate)
+    {
+        return DcEventCreatureSearch::Consider(*bot, candidate, step, range, eligible);
+    };
+    Creature* target = nullptr;
+    Acore::CreatureLastSearcher<decltype(check)> searcher(bot, target, check);
+    Cell::VisitObjects(bot, searcher, range);
+    return target;
+}
+
+EventStep const* DungeonEventExecutor::ObjectiveEngageStep(AiObjectContext* context)
 {
     if (!context)
-        return false;
+        return nullptr;
 
     std::optional<DungeonBossInfo> const next =
         context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
     if (!next.has_value() || next->kind != DungeonAnchorKind::Objective || !next->eventId)
-        return false;
+        return nullptr;
 
     DungeonEvent const* ev = DungeonEventRegistry::Find(next->mapId, next->eventId);
     if (!ev)
-        return false;
+        return nullptr;
 
-    auto reportEngage = [&](EventStep const& step) -> bool
+    auto isEngageStep = [](EventStep const& step)
     {
-        if (step.kind != EventStepKind::KillCreature || !step.engage || !step.creatureEntry)
-            return false;
-        outEntry = step.creatureEntry;
-        outSearchRadius = step.radius > 0.0f ? step.radius : 250.0f;
-        return true;
+        return step.kind == EventStepKind::KillCreature && step.engage && step.creatureEntry;
     };
 
     DungeonEventProgress const& prog =
@@ -2014,8 +2049,8 @@ bool DungeonEventExecutor::ActiveEngageStep(AiObjectContext* context, uint32& ou
     // is not a KillCreature engage step and so reports false — no stale-instance
     // guard needed.
     uint32 const idx = (prog.eventId == ev->id) ? prog.stepIndex : 0;
-    if (idx < ev->steps.size() && reportEngage(ev->steps[idx]))
-        return true;
+    if (idx < ev->steps.size() && isEngageStep(ev->steps[idx]))
+        return &ev->steps[idx];
 
     // Active step is a MoveTo/gate (not yet the engage step). For the combat-side
     // stealth-breaker, fall back to the event's FIRST engage step: a stealthed
@@ -2030,10 +2065,9 @@ bool DungeonEventExecutor::ActiveEngageStep(AiObjectContext* context, uint32& ou
     // is wrong, not overdue. See EventStep::engageOnlyWhenActive (the Mechanar
     // bridge, where it sent the tank sprinting the length of the bridge at an
     // invisible Pathaleon the moment the party took a scratch anywhere on floor 2).
-    if (anyStep)
-        for (EventStep const& step : ev->steps)
-            if (!step.engageOnlyWhenActive && reportEngage(step))
-                return true;
+    for (EventStep const& step : ev->steps)
+        if (!step.engageOnlyWhenActive && isEngageStep(step))
+            return &step;
 
-    return false;
+    return nullptr;
 }

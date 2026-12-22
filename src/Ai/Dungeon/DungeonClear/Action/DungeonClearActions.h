@@ -170,13 +170,8 @@ protected:
     // The walk to `stage`'s hold point and the wait on it, once the gate binds the tank.
     bool HoldOnHoldPoint(ScriptedPullStage const& stage, Unit* pack, float arriveRadius);
 
-    // Drive the ACTIVE objective's KillCreature-ENGAGE step (KillCreatureEngage):
-    // find the nearest reachable live creature of the step's entry and EngageDirect
-    // it (long-range walk-in + Attack — no visibility gate, so it breaks a stealthed
-    // target's stealth on the first swing). Returns true when it owned the tick
-    // (moved/attacked); false when there is no active engage step or no reachable
-    // creature of its entry. Shared by the non-combat objective driver and the
-    // combat-side stealth-sapper rung. See DungeonEventExecutor::ActiveEngageStep.
+    // Combat-side stealth breaker: match the trigger's nearest live target and
+    // engage it only if the route reaches its floor. See ObjectiveEngageStep.
     bool DriveObjectiveEngage();
 
     // Detour waypoint to approach `target` while skirting an ACTIVE room-aggro
