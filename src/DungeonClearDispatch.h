@@ -30,7 +30,9 @@ namespace DungeonClearDispatch
         if (!issuer)
             return 0;
 
-        Player* leader = DcLeaderSignal::FindLeaderTank(issuer);
+        Player* leader = action == "dc corpserun" ? DcLeaderSignal::FindRunOwner(issuer) : nullptr;
+        if (!leader)
+            leader = DcLeaderSignal::FindLeaderTank(issuer);
         if (!leader)
             return 0;
 

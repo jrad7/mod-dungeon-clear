@@ -25,6 +25,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
@@ -1358,6 +1359,31 @@ bool DcResumeOnDoorOpenedAction::Execute(Event event)
     DcStatusPublisher::SendAddonMessage(
         botAI, "CHAT\tDoor opened \xe2\x80\x94 resuming. Heading to " + target + ".");
     botAI->DoSpecificAction("dc status", event, true);
+    return true;
+}
+
+bool DcCorpseRunAction::Execute(Event event)
+{
+    if (!IsAuthorized(bot, event))
+    {
+        DcRefuse(botAI, bot, "Not authorized to change corpse-run recovery");
+        return false;
+    }
+    Player* runOwner = DcLeaderSignal::FindRunOwner(bot);
+    if (runOwner ? runOwner != bot : !DcLeaderSignal::IsDungeonClearLeader(bot))
+        return true;
+
+    std::string const param = event.getParam();
+    if (param != "on" && param != "off")
+    {
+        DcRefuse(botAI, bot, "Usage: dc corpserun on|off");
+        return false;
+    }
+
+    DcSettings::SetOverride(bot->GetGUID(), "CorpseRunRecovery", param == "on");
+    DcStatusPublisher::SendAddonMessage(botAI, param == "on" ?
+        "CHAT\tCorpse-run recovery selected for this run (requires post-combat resurrection)." :
+        "CHAT\tCorpse-run recovery turned off for this run.");
     return true;
 }
 

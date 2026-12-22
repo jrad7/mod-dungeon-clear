@@ -65,6 +65,13 @@ public:
     bool Execute(Event event) override;
 };
 
+class DcCorpseRunAction : public Action
+{
+public:
+    DcCorpseRunAction(PlayerbotAI* botAI) : Action(botAI, "dc corpserun") {}
+    bool Execute(Event event) override;
+};
+
 class DcStatusAction : public Action
 {
 public:

@@ -103,9 +103,9 @@ DungeonClear.PreventBotRelease = 1
 #        dead bot with a learned resurrection spell release and walk back in
 #        through the dungeon portal. The survivors meet and escort it so it can
 #        raise the remaining party. Full wipes and raids use ordinary recovery.
-#        Requires PostCombatRez.
-#        Default: 0 (disabled)
-DungeonClear.CorpseRunRecovery = 0
+#        Requires PostCombatRez. Parties can override the server setting for
+#        their run with dc corpserun on|off or the addon settings panel.
+# DungeonClear.CorpseRunRecovery = 1
 
 #
 #    DungeonClear.RecordDecisions

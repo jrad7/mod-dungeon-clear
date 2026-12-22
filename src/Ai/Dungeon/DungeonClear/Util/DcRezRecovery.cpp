@@ -1038,9 +1038,7 @@ namespace
                 break;
             }
 
-        bool const postCombatRez = corpseRunEnabled ? DcSettings::GetBool(owner->GetGUID(), "PostCombatRez")
-                                                    : DcRezRecovery::Enabled(bot);
-        if (!postCombatRez)
+        if (!DcSettings::GetBool(owner->GetGUID(), "PostCombatRez"))
         {
             // Feature off: hand the party-died trigger its classic verdict.
             plan.verdict.outcome = DcRezDecision::Outcome::Disable;
@@ -1720,6 +1718,8 @@ namespace DcRezRecovery
 {
     bool Enabled(Player* bot)
     {
+        if (Player* owner = ResolveRunOwner(bot))
+            return DcSettings::GetBool(owner->GetGUID(), "PostCombatRez");
         return DcSettings::GetBool(bot, "PostCombatRez");
     }
 

@@ -361,6 +361,7 @@ public:
             { "skip",   HandleSkip,   SEC_PLAYER, Console::No },
             { "pause",  HandlePause,  SEC_PLAYER, Console::No },
             { "pull",   HandlePull,   SEC_PLAYER, Console::No },
+            { "corpserun", HandleCorpseRun, SEC_PLAYER, Console::No },
             { "status", HandleStatus, SEC_PLAYER, Console::No },
             { "bosses", HandleBosses, SEC_PLAYER, Console::No },
             { "go",     HandleGo,     SEC_PLAYER, Console::No },
@@ -384,6 +385,7 @@ public:
     static bool HandleSkip(ChatHandler* handler)   { return RunDcCommand(handler, "dc skip"); }
     static bool HandlePause(ChatHandler* handler)  { return RunDcCommand(handler, "dc pause"); }
     static bool HandlePull(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc pull", param ? *param : ""); }
+    static bool HandleCorpseRun(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc corpserun", param ? *param : ""); }
     static bool HandleStatus(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc status", param ? *param : ""); }
     static bool HandleBosses(ChatHandler* handler, Optional<std::string> param) { return RunDcCommand(handler, "dc bosses", param ? *param : ""); }
     static bool HandleGo(ChatHandler* handler, Tail targetBoss) { return RunDcCommand(handler, "dc go", std::string(targetBoss)); }

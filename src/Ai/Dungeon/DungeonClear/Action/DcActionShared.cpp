@@ -285,6 +285,8 @@ namespace DcActionShared
         // and the two leader-fight latches (leader-combat-since / party-engaged) —
         // in lockstep. See DcRunState. The pull preference/bool + daze revoke below
         // are deliberately separate (their pre-run lifetime differs).
+        if (bot && DcRun::Of(ctx).enabled)
+            DcSettings::ResetOverride(bot->GetGUID(), "CorpseRunRecovery");
         DcRun::Of(ctx).Reset();
         if (bot)
             DcStatusPublisher::UnmarkActiveTank(bot->GetGUID());
