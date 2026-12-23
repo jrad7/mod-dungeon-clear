@@ -86,6 +86,11 @@ public:
     // for the addon.
     static void UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* context);
 
+    static bool CanRangedTag(PlayerbotAI* ai, Unit* target);
+
+    // Recheck the return lane from the tank's live position before a ranged tag.
+    static bool OverlapReturnPathSafe(Player* tank, Unit* target, Position const& camp);
+
     // Picks the advanced-pull camp: a rally point `setback` yards BACK along the
     // already-cleared route, where the tank drags the pulled pack and the party
     // waits. Dungeon mobs have no leash, so the camp is placed a generous fixed

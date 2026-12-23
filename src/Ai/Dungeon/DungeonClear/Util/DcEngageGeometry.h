@@ -6,7 +6,9 @@
 #ifndef _DC_ENGAGE_GEOMETRY_H
 #define _DC_ENGAGE_GEOMETRY_H
 
+#include <functional>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "MoveSplineInitArgs.h"
@@ -219,6 +221,7 @@ public:
         float x = 0.0f, y = 0.0f, z = 0.0f;
         float r = 0.0f;          // aggro reach + reaches + margins
         ObjectGuid guid;         // the mob the sphere is centred on (latch key)
+        float maxAggroHeight = 0.0f; // Core vertical gate, used only with a supplied path
     };
 
     // Pure: index of the sphere the straight 2D line bot->target violates FIRST,
@@ -245,11 +248,14 @@ public:
     // mobs never become spheres. `exclude` is the destination pack — by
     // identity, formation id, or 12yd proximity — which must NEVER become an
     // avoid sphere (it is what the caller is walking to); pass nullptr for
-    // Advance, which has no pack it is deliberately walking to. NOT gated on
-    // PullEnRouteAvoid — callers gate. One grid search per call.
+    // Advance, which has no pack it is deliberately walking to. For a supplied
+    // path, filter by the creature's vertical attack band rather than the legacy
+    // storey tolerance, and set maxAggroHeight for the sight and endpoint tests.
+    // NOT gated on PullEnRouteAvoid — callers gate. One grid search per call.
     static std::vector<AvoidSphere> BystanderSpheres(Player* bot,
-                                                     Position const& legEnd,
-                                                     Unit* exclude);
+                                                   Position const& legEnd,
+                                                   Unit* exclude,
+                                                   std::span<G3D::Vector3 const> path = {});
 
     // Pure: first sphere any leg of `polyline` violates, or -1 when the whole
     // polyline is clear. Writes the violating leg's START point index to
@@ -268,9 +274,25 @@ public:
     // "unify" these two orderings; they answer different questions. Within one
     // leg, ties break to the sphere centre nearest the leg start, which makes a
     // 2-point polyline behave identically to FirstViolatedSphere.
+    using LegExposure = std::function<bool(G3D::Vector3 const&, G3D::Vector3 const&,
+                                           AvoidSphere const&)>;
     static int FirstViolatedSphereOnPolyline(
         std::vector<G3D::Vector3> const& polyline,
-        std::vector<AvoidSphere> const& spheres, size_t& legOut);
+        std::vector<AvoidSphere> const& spheres, size_t& legOut,
+        LegExposure const& exposed = {});
+
+    // Core's attack-height gate for an aggro candidate, or no candidate when
+    // the entire corridor is outside that band.
+    static std::optional<float> PathAggroHeight(float z, float minZ, float maxZ, bool canFly,
+                                                float combatDistance, float mobSize, float tankSize);
+
+    // A crossing is distinct from a bystander already covering either stand.
+    static bool BystanderCoversPoint(AvoidSphere const& sphere, Position const& point);
+
+    // Sample sight only within the shared horizontal and vertical attack interval.
+    static bool VisibleAggroOnLeg(G3D::Vector3 const& a, G3D::Vector3 const& b,
+                                   AvoidSphere const& sphere,
+                                   std::function<bool(G3D::Vector3 const&)> const& sees);
 
     // Pure: the point along the segment a->b where it FIRST crosses INTO the
     // circle (cx, cy, r), pulled `backoff` yards back along the segment so the

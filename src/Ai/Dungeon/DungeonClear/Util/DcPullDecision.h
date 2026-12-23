@@ -39,6 +39,7 @@ namespace DcPullDecision
         ApproachAsLeeroy,  // patrol-contended pack, still approaching -> provisional Leeroy (off, 1)
         PatrolWaitHold,    // at commit range, waiting a lone patrol out -> mode off, decision 3
         Advanced,          // commit Advanced: mode on, decision 2
+        OverlapRanged,     // commit Advanced, but only a ranged tag from the current stand
     };
 
     // Flat data resolved by the planner. Booleans only — the planner does the
@@ -66,12 +67,41 @@ namespace DcPullDecision
         bool atCommitRange     = false;  // tank within PullCommitRange of the pack
         bool patrolContended   = false;  // fullCount > ceiling && reducedCount <= ceiling
         bool patrolWaitExpired = false;  // at commit: ShouldWaitForPatrol() said proceed
+        bool overlapReturnReady = false; // a direct crossing and a validated ranged plan
     };
 
     // Returns the verdict the governor should apply (or NoOp to leave the
     // standing decision untouched). Total: every input combination yields a
     // verdict.
     PullVerdict DecidePull(PullObservation const& o);
+
+    // Longest the tank waits in Forming for the party to park and go passive.
+    // Sized to cover the walk back to a far camp (PullSetback can be tens of
+    // yards). After the timeout, both ordinary Advanced and overlap pulls tag
+    // anyway; the party finishes converging during the drag. The between-pulls
+    // gate already ensured the party was close and rested before the pull began.
+    inline constexpr std::uint32_t PartySetTimeoutMs = 8000;
+
+    constexpr bool CanAdvanceFromForming(bool partySet, std::uint32_t elapsedMs,
+                                         std::uint32_t budgetMs = PartySetTimeoutMs)
+    {
+        return partySet || elapsedMs > budgetMs;
+    }
+
+    // An overlap plan can never choose a body tag. A temporarily unusable
+    // opener is a wait, not a reason to switch to a walk-in immediately.
+    enum class OverlapTagTarget : std::uint8_t { Missing, Same, Replaced };
+    enum class OverlapTagStep : std::uint8_t { Hold, Cast, Handoff };
+
+    constexpr OverlapTagStep DecideOverlapTag(OverlapTagTarget target, bool expired, bool tagged,
+                                               bool giveUp, bool openerInReach, bool safeReturn)
+    {
+        if (target == OverlapTagTarget::Replaced || expired || giveUp)
+            return OverlapTagStep::Handoff;
+        if (target == OverlapTagTarget::Missing || tagged || !openerInReach)
+            return OverlapTagStep::Hold;
+        return safeReturn ? OverlapTagStep::Cast : OverlapTagStep::Handoff;
+    }
 }
 
 #endif  // _PLAYERBOT_DCPULLDECISION_H

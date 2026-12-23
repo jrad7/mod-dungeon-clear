@@ -185,8 +185,12 @@ namespace
         context->GetValue<bool>(DcKey::PullMode)->Set(active);
         DcLeaderSignal::SetLeaderDazeImmunity(bot, active);
         if (active)
-            context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().camp =
-                Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        {
+            auto& pull = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+            pull.DiscardOverlapPull(getMSTime());
+            pull.overlapAbortTarget.Clear();
+            pull.camp = bot->GetPosition();
+        }
         else
             ResetPullTransient(context);
     }

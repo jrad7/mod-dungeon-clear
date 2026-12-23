@@ -50,6 +50,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 #include "Ai/Dungeon/DungeonClear/Util/NavmeshSnap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPullDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTankForm.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
@@ -437,12 +438,7 @@ namespace
     // camp, and a re-pull just repeats the fizzle — the tank bouncing forward
     // and back while the party stands at camp never entering combat.
     constexpr uint32 DC_PULL_FIZZLE_MAX = 2;
-    // Longest the tank waits in Forming for the party to park+go passive at camp
-    // before tagging anyway. Sized to cover the party walking back to a far camp
-    // (PullSetback can be tens of yards); past it the tank tags regardless and the
-    // party finishes converging on camp during the drag-back. The between-pulls
-    // gate already ensured the party was close and rested before the pull began.
-    constexpr uint32 DC_PULL_PARTY_SET_TIMEOUT_MS = 8000;
+    constexpr uint32 DC_OVERLAP_RETURN_RECHECK_MS = 800;
     // How close to camp the tank must get on the return before releasing.
     constexpr float DC_PULL_CAMP_ARRIVE = 5.0f;
     // ...and, for a PULL-BACK only, how close the BOSS must also be before the
@@ -595,6 +591,48 @@ namespace
         pull.Transition(p, getMSTime());
     }
 
+    bool DcHandoffOverlapPull(Player* bot, AiObjectContext* context, DcPullContext& pull,
+                              ObjectGuid target, uint32 now, char const* reason)
+    {
+        DC_PULL_INFO("[DC:{}] overlap ranged pull: {} -> normal engage", bot->GetName(), reason);
+        pull.AbortOverlapPull(target, now);
+        // A due stage may already have raised the bool on this tick. Let its
+        // effective-mode reader re-arm it once the stale overlap plan is gone.
+        pull.scriptedForced = false;
+        context->GetValue<bool>(DcKey::PullMode)->Set(false);
+        context->GetValue<bool>(DcKey::PullModeCurrent)->Reset();
+        DcLeaderSignal::SetLeaderDazeImmunity(bot, false);
+        return false;
+    }
+
+    bool DcCastPullTag(PlayerbotAI* ai, Player* bot, Unit* target, DcPullContext& pull,
+                       ResolvedPullSpell const& opener, float distance)
+    {
+        bot->SetSelection(target->GetGUID());
+        if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
+            ServerFacade::instance().SetFacingTo(bot, target);
+        if (!ai->CastSpell(opener.spellId, target))
+            return false;
+        pull.tagTarget = target->GetGUID();
+        // Same as the "already tagged" branch below: the tag has landed, so
+        // the walk-in's MOVEMENT_COMBAT wait must not survive to refuse the drag-back.
+        //
+        // HARDPIN: the tick before a tag lands often issued a closing leg —
+        // for example, stepping forward from 30.6yd to tag at 29.1yd with a
+        // 30yd opener. The next few seconds are exactly the window where neither
+        // pull rung is live to re-issue anything: the non-combat trigger has gone
+        // quiet on the new combat flag and the drag-back isn't on the combat
+        // engine yet. Coasting there carries the tank off the stand toward the
+        // pack. Soft and Hold both early-out on a bot whose movement flags a
+        // server-driven spline never sets.
+        DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+        DcMovement::ClearMovementWait(bot);
+        DC_PULL_INFO("[DC:{}] {}: ranged tag spell {} at {:.1f}yd", bot->GetName(),
+                     pull.overlapCamp ? "overlap ranged pull" : "advanced-pull",
+                     opener.spellId, distance);
+        return true;
+    }
+
     // Latch DcPullContext::roomCampFight for the pull in flight. Runs at the top of
     // both leader drivers and once more right before the drag hands to Engage, so the
     // flag is up before the camp fight whose gates read it — the maneuver trigger
@@ -672,6 +710,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
     DcPullPhase const phase = pull.phase;
     DcLatchRoomCampFight(bot, context, pull);
 
+    auto abortOverlapTag = [&](Unit* target, char const* reason)
+    {
+        return DcHandoffOverlapPull(bot, context, pull, target->GetGUID(), now, reason);
+    };
+
     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
 
     // SOCIAL QUARANTINE upkeep. The advance rung does the same thing, and between
@@ -702,6 +745,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
     // resolved rather than resolving it twice.
     if (phase != DcPullPhase::Idle)
         DcTankForm::EnsureBearForm(botAI);
+
+    if (pull.overlapCamp && pull.scriptedForced)
+        return DcHandoffOverlapPull(bot, context, pull, {}, now, "authored pull took over");
 
     switch (phase)
     {
@@ -739,6 +785,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             if (BossPullback const* pb =
                     BossPullbackRegistry::Find(bot->GetMapId(), trash->GetEntry()))
             {
+                pull.DiscardOverlapPull(now);
                 pull.PublishCamp(Position(pb->campX, pb->campY, pb->campZ), now);
                 pull.bossPullback = true;
                 pull.losPull = false;   // not an LOS-break pull; distinct suppression
@@ -777,6 +824,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             if (ScriptedPullStage const* stage =
                     DcTickMemoAccess::ScriptedStage(bot, context))
             {
+                pull.DiscardOverlapPull(now);
                 pull.PublishCamp(Position(stage->campX, stage->campY, stage->campZ), now);
                 pull.scriptedStage = static_cast<int32>(stage->order);
                 pull.losPull = false;   // the stand spot, not a camp LOS break
@@ -864,6 +912,16 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             float const commitRange =
                 DcEngageGeometry::PullCommitRange(bot, trash, DC_PULL_START_RANGE);
 
+            if (pull.overlapCamp && trash->GetGUID() != pull.decisionTarget)
+                return abortOverlapTag(trash, "target changed");
+            if (pull.overlapCamp &&
+                (trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT) ||
+                 !DcPullPlanner::CanRangedTag(botAI, trash) ||
+                 bot->GetExactDist(&*pull.overlapCamp) <
+                     0.5f * DcSettings::GetFloat(bot, "PullSetback") ||
+                 !DcPullPlanner::OverlapReturnPathSafe(bot, trash, *pull.overlapCamp)))
+                return abortOverlapTag(trash, "stand no longer safe");
+
             // ROOM CLEAR: WALK UP SQUARE IN FRONT OF THE PACK, PULL IT STRAIGHT BACK.
             //
             // Closing on the pack from wherever the tank stands and committing at
@@ -906,7 +964,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     return true;
                 }
             }
-            if (toTrash > commitRange && !roomLane)
+            if (toTrash > commitRange && !roomLane && !pull.overlapCamp)
             {
                 // Room-wide-aggro pre-clear (RoomAggroRegistry): the pull is aimed
                 // at a ROOM mob near a flagged boss, not a corridor pack. Yielding
@@ -1069,7 +1127,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             float clearance = 0.0f;
             float drag = 0.0f;
             std::optional<Position> camped;
-            if (roomLane)
+            if (pull.overlapCamp)
+                camped = pull.overlapCamp;
+            else if (roomLane)
             {
                 // The lane's camp, straight back from where the tank stands.
                 camped = pull.laneCamp;
@@ -1110,10 +1170,21 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // other witness), so without StopBot(Hold) the tank keeps gliding
             // forward past the commit spot and the camp is stamped behind a
             // position it's already leaving — the old overshoot / wrong-target pull.
-            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+            DcMovement::StopBot(bot, pull.overlapCamp ? DcMovement::Stop::HardPin
+                                                      : DcMovement::Stop::Hold);
+            if (pull.overlapCamp)
+                DcMovement::ClearMovementWait(bot);
             // Square up on the pack for the dwell at the commit spot.
             DcFaceIfNeeded(bot, trash);
             DcSetPullPhase(context, DcPullPhase::Forming);
+            if (pull.overlapCamp)
+            {
+                DC_PULL_INFO("[DC:{}] overlap ranged pull: target {} at {:.1f}yd | camp "
+                             "({:.1f},{:.1f},{:.1f}) -> forming, waiting for party",
+                             bot->GetName(), trash->GetGUID().ToString(), toTrash,
+                             camp.GetPositionX(), camp.GetPositionY(), camp.GetPositionZ());
+                return true;
+            }
             // clearance == -1 means no other pack is anywhere near the camp.
             float const clrDisp =
                 clearance >= std::numeric_limits<float>::max() ? -1.0f : clearance;
@@ -1132,12 +1203,15 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
         case DcPullPhase::Forming:
         {
             // The tank HOLDS where it committed (just outside aggro). The party
-            // walks back to the camp and goes passive (hold-at-camp). Tag only once
-            // the party is actually set, so the pull never drags into open ground.
+            // walks back to camp and goes passive. When the dwell expires, the
+            // tank tags anyway and the party can finish converging during the drag.
             DcMovement::StopBot(bot, DcMovement::Stop::Soft);
             // Keep facing the pack across the multi-second dwell (idempotent —
             // re-faces only if the pack repositioned us off-axis).
-            DcFaceIfNeeded(bot, DcTargeting::GetPullTarget(botAI));
+            Unit* const trash = DcTargeting::GetPullTarget(botAI);
+            if (pull.overlapCamp && trash && trash->GetGUID() != pull.decisionTarget)
+                return abortOverlapTag(trash, "target changed");
+            DcFaceIfNeeded(bot, trash);
 
             // A SCRIPTED stage's camp can be a long way behind the tank — Selin's is
             // 42yd back down the corridor — and 8s does not reliably cover a 42yd
@@ -1154,12 +1228,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             uint32 const setTimeoutMs =
                 pull.scriptedStage >= 0
                     ? ScriptedPullTravelBudgetMs(bot->GetExactDist(&camp))
-                    : DC_PULL_PARTY_SET_TIMEOUT_MS;
+                    : DcPullDecision::PartySetTimeoutMs;
 
             bool const partySet =
                 DcPullPlanner::IsPartySetAtCamp(bot, camp, DC_PULL_SET_RADIUS);
-            bool const formingTimedOut = (now - since) > setTimeoutMs;
-            if (!partySet && !formingTimedOut)
+            if (!DcPullDecision::CanAdvanceFromForming(partySet, now - since, setTimeoutMs))
             {
                 DC_PULL_TRACE("[DC:{}] pull forming: waiting for party to set at camp "
                               "({}/{} ms)", bot->GetName(), now - since, setTimeoutMs);
@@ -1190,6 +1263,72 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Tag the pack. The moment combat starts the non-combat trigger stops
             // firing and DungeonClearPullManeuverAction drags it back to camp.
             Unit* trash = next.has_value() ? DcTargeting::GetPullTarget(botAI) : nullptr;
+            if (pull.overlapCamp)
+            {
+                using DcPullDecision::OverlapTagStep;
+                using DcPullDecision::OverlapTagTarget;
+                using DungeonClearMath::ChaseVerdict;
+                auto const target = !trash ? OverlapTagTarget::Missing :
+                    trash->GetGUID() == pull.decisionTarget ? OverlapTagTarget::Same :
+                    OverlapTagTarget::Replaced;
+                bool const expired = pull.PhaseElapsedMs(now) > DC_PULL_LEG_TIMEOUT_MS;
+                bool const tagged = trash && pull.tagTarget == trash->GetGUID();
+                bool const checkTag = target == OverlapTagTarget::Same && !expired && !tagged;
+                if (checkTag)
+                {
+                    ScriptedPullStage const* stage = PatrolGateStage(bot, pull, trash);
+                    if (stage && HoldForPatrolGate(*stage, trash))
+                    {
+                        pull.overlapReturnCheckedMs.reset();
+                        return true;
+                    }
+                }
+                auto const chase = checkTag ? DcEngageGeometry::ChaseLeash(bot, context, trash)
+                                            : ChaseVerdict::Follow;
+                std::optional<ResolvedPullSpell> opener;
+                float distance = 0.0f;
+                if (checkTag && chase == ChaseVerdict::Follow)
+                {
+                    opener = ResolvePullSpell(botAI, bot);
+                    distance = bot->GetExactDist(trash);
+                }
+                bool const inReach = opener && distance >= opener->minRange &&
+                                     distance <= opener->maxRange && bot->IsWithinLOSInMap(trash);
+                bool safeReturn = false;
+                if (!inReach)
+                    pull.overlapReturnCheckedMs.reset();
+                else if (!trash->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT))
+                {
+                    if (pull.overlapReturnCheckedMs &&
+                        now - *pull.overlapReturnCheckedMs < DC_OVERLAP_RETURN_RECHECK_MS)
+                        safeReturn = true;
+                    else if (DcPullPlanner::OverlapReturnPathSafe(bot, trash, camp))
+                    {
+                        safeReturn = true;
+                        pull.overlapReturnCheckedMs = now;
+                    }
+                }
+                auto const step = DcPullDecision::DecideOverlapTag(
+                    target, expired, tagged, chase == ChaseVerdict::GiveUp, inReach, safeReturn);
+                if (step == OverlapTagStep::Handoff)
+                    return DcHandoffOverlapPull(bot, context, pull,
+                        trash ? trash->GetGUID() : pull.decisionTarget, now,
+                        target == OverlapTagTarget::Replaced ? "target changed" :
+                        expired ? "tag timed out" :
+                        chase == ChaseVerdict::GiveUp ? "target stayed beyond chase leash" :
+                        "return no longer safe");
+                if (step == OverlapTagStep::Cast &&
+                    DcCastPullTag(botAI, bot, trash, pull, *opener, distance))
+                    return true;
+
+                // A brief target loss, chase hold or failed cast doesn't restart
+                // the tag leg. Stay on the same clock and never body tag.
+                DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
+                DcMovement::ClearMovementWait(bot);
+                if (trash)
+                    DcFaceIfNeeded(bot, trash);
+                return true;
+            }
             if (!trash)
             {
                 // Pack died / despawned before we tagged it — nothing to pull.
@@ -1546,39 +1685,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     }
                     float const d = bot->GetExactDist(trash);
                     if (d >= pick->minRange && d <= pick->maxRange &&
-                        bot->IsWithinLOSInMap(trash))
-                    {
-                        bot->SetSelection(trash->GetGUID());
-                        if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, trash))
-                            ServerFacade::instance().SetFacingTo(bot, trash);
-                        if (botAI->CastSpell(pick->spellId, trash))
-                        {
-                            pull.tagTarget = trash->GetGUID();
-                            // Same as the "already tagged" branch above: the tag has
-                            // landed, so the walk-in's MOVEMENT_COMBAT wait must not
-                            // survive to refuse the drag-back.
-                            //
-                            // HARDPIN, for the reason spelled out on the dwell above.
-                            // The tick before a tag lands is very often the one that
-                            // issued a closing leg — the pack's nearest member sat at
-                            // 30.6yd against a 30yd opener in tr-20260803-140306-1, so
-                            // the leg stepped forward and tagged at 29.1yd on the next
-                            // tick — and the next few seconds are exactly the window
-                            // where neither pull rung is live to re-issue anything (the
-                            // non-combat trigger has gone quiet on the new combat flag,
-                            // the drag-back is not on the combat engine yet). Coasting
-                            // anywhere in that window is coasting off the authored spot
-                            // toward the pack, and Soft/Hold both let it, because both
-                            // early-out on a bot whose movement flags a server-driven
-                            // spline never sets.
-                            DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
-                            DcMovement::ClearMovementWait(bot);
-                            DC_PULL_INFO("[DC:{}] advanced-pull: ranged tag spell {} at "
-                                         "{:.1f}yd", bot->GetName(), pick->spellId, d);
-                            return true;
-                        }
-                        // Cast failed (cooldown/silence) — fall through to body-tag.
-                    }
+                        bot->IsWithinLOSInMap(trash) &&
+                        DcCastPullTag(botAI, bot, trash, pull, *pick, d))
+                        return true;
                     // Not in range/LOS yet — fall through to close the gap; we'll
                     // re-enter and cast once within range and line of sight.
                 }
@@ -2088,7 +2197,13 @@ namespace
                 // combat when its target became unreachable.
                 if (handoff)
                 {
-                    pull.abortTarget = pull.fizzleTarget;
+                    if (pull.overlapCamp)
+                    {
+                        DcHandoffOverlapPull(bot, context, pull, pull.fizzleTarget,
+                                             getMSTime(), "repeated fizzle");
+                    }
+                    else
+                        pull.abortTarget = pull.fizzleTarget;
                     DC_PULL_INFO("[DC:{}] advanced-pull: pull of {} fizzled {}x "
                                  "(alive and idle after the camp fight, {:.0f}% hp, "
                                  "{:.1f}yd) -> handing to normal engage",

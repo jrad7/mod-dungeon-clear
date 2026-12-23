@@ -45,6 +45,9 @@ void DcPullBrake::OnEnterCombat(Player* bot)
         return;
 
     DcPullContext& pull = ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+    // The pre-combat overlap handoff has now served its purpose. The next
+    // engagement (even after an evade against this mob) can plan afresh.
+    pull.overlapAbortTarget.Clear();
 
     // UNPLANNED AGGRO WHILE SCOUTING. The maneuver will drag this to a fresh camp,
     // but only on its first combat tick — and until then the phase reads Idle, the

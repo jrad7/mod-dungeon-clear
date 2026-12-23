@@ -1181,6 +1181,17 @@ DungeonClear.PullDynamicMaxLeeroyMobs = 5
 DungeonClear.PullForceAdvanced = 0
 
 #
+#    DungeonClear.PullOverlapRangedTag
+#        Experimental, Dynamic trash pulls only. If a direct walk would cross
+#        another pack's reach, try tagging from the current spot and returning
+#        to a safe camp. Leaves the existing en-route avoidance mode alone.
+#        Compare with 0 under otherwise identical settings before enabling.
+#        Default: 0
+#
+
+DungeonClear.PullOverlapRangedTag = 0
+
+#
 #    DungeonClear.PullCombatSpread
 #        Dynamic pull only. Yards added to every mob's proximity-aggro reach in the
 #        estimate above, modelling the party drifting to flank/kite/reposition

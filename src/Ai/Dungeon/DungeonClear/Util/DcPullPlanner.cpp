@@ -5,8 +5,11 @@
 
 #include "DcPullPlanner.h"
 
+#include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
+#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFormation.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
 
 #include "DungeonClearUtil.h"   // DC_PULL_* macros + DcTargeting::GetPullTarget (until DcTargeting moves)
 
@@ -584,6 +587,129 @@ bool DcPullPlanner::ClassifyPullAdvanced(PlayerbotAI* botAI, Unit* target,
     }
     return advanced;
 }
+
+bool DcPullPlanner::CanRangedTag(PlayerbotAI* ai, Unit* target)
+{
+    Player* tank = ai->GetBot();
+    auto const spell = DcActionShared::ResolvePullSpell(ai, tank);
+    if (!spell)
+        return false;
+    float const distance = tank->GetExactDist(target);
+    return distance >= spell->minRange && distance <= spell->maxRange &&
+           tank->IsWithinLOSInMap(target);
+}
+
+namespace
+{
+    int FirstSeenBystander(Player* tank, Movement::PointsArray const& path,
+                           std::vector<DcEngageGeometry::AvoidSphere> const& spheres)
+    {
+        size_t leg = 0;
+        return DcEngageGeometry::FirstViolatedSphereOnPolyline(path, spheres, leg,
+            [tank](auto const& a, auto const& b, auto const& sphere)
+        {
+            Creature* const c = ObjectAccessor::GetCreature(*tank, sphere.guid);
+            return c && c->HasReactState(REACT_AGGRESSIVE) && !c->IsMoveInLineOfSightDisabled() &&
+                   !c->IsNeutralToAll() && !c->IsImmuneToPC() &&
+                   DcEngageGeometry::VisibleAggroOnLeg(a, b, sphere,
+                       [c](auto const& p) { return c->IsWithinLOS(p.x, p.y, p.z); });
+        });
+    }
+
+    ObjectGuid WalkInCrossing(PlayerbotAI* ai, Unit* target)
+    {
+        Player* tank = ai->GetBot();
+        float const attackRange = DcActionShared::WalkInAttackRange(ai, target);
+        if (tank->GetExactDist(target) <= attackRange)
+            return {};
+        // EngageDirect uses this destination when no detour is active. Only the
+        // approach up to attack range matters; it stops issuing moves there.
+        Position const& destination = target->GetPosition();
+        G3D::Vector3 const end = destination;
+        PathGenerator path(tank);
+        path.CalculatePath(end.x, end.y, end.z);
+        if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2)
+            return {};
+        path.ShortenPathUntilDist(end, attackRange);
+        auto spheres =
+            DcEngageGeometry::BystanderSpheres(tank, destination, target, path.GetPath());
+        // This is a crossing, not a target (or tank) already standing in reach.
+        std::erase_if(spheres, [&](auto const& s)
+        {
+            return DcEngageGeometry::BystanderCoversPoint(s, destination) ||
+                   DcEngageGeometry::BystanderCoversPoint(s, tank->GetPosition());
+        });
+        int const i = FirstSeenBystander(tank, path.GetPath(), spheres);
+        return i < 0 ? ObjectGuid::Empty : spheres[static_cast<size_t>(i)].guid;
+    }
+
+    std::optional<Position> ChooseOverlapCamp(PlayerbotAI* ai, AiObjectContext* ctx, Unit* target)
+    {
+        Player* tank = ai->GetBot();
+        if (!DcActionShared::DC_TRY_PULL_SPELL ||
+            !DcSettings::GetBool(tank, "PullOverlapRangedTag") ||
+            DcSettings::GetBool(tank, "PullEnRouteAvoid") ||
+            tank->GetMap()->IsRaid() ||
+            DcTargeting::IsDungeonBossEntry(ctx, target->GetEntry()) ||
+            DcTickMemoAccess::ScriptedStage(tank, ctx) ||
+            DcTargeting::IsRoomClearActive(tank, ctx) ||
+            FightInPlaceRegistry::IsNoPullZone(tank->GetMapId(), target->GetPositionX(),
+                                              target->GetPositionY()) ||
+            target->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT) ||
+            !DcPullPlanner::CanRangedTag(ai, target))
+            return std::nullopt;
+
+        ObjectGuid const crossing = WalkInCrossing(ai, target);
+        if (crossing.IsEmpty())
+            return std::nullopt;
+
+        float const setback = DcSettings::GetFloat(tank, "PullSetback");
+        float const safeRadius = DcSettings::GetFloat(tank, "PullCampSafeRadius");
+        float clearance = 0.0f, drag = 0.0f;
+        auto camp = DcPullPlanner::ComputeSafeCamp(ai, target, setback, safeRadius,
+            DcSettings::GetFloat(tank, "PullMaxDrag"), clearance, drag);
+        // The stock fallback can return the tank's feet or a close camp with
+        // inadequate clearance. Neither qualifies.
+        if (!camp || drag < setback * 0.5f || clearance < safeRadius ||
+            !DcPullPlanner::OverlapReturnPathSafe(tank, target, *camp))
+            return std::nullopt;
+
+        if (Creature const* c = ObjectAccessor::GetCreature(*tank, crossing))
+        {
+            Creature const* const targetCreature = target->ToCreature();
+            DC_PULL_DEBUG("[DC:{}] overlap ranged plan: target {} (spawn {}), "
+                          "crossing bystander {} (spawn {})",
+                          tank->GetName(), target->GetGUID().ToString(),
+                          targetCreature ? targetCreature->GetSpawnId() : 0,
+                          crossing.ToString(), c->GetSpawnId());
+        }
+        return camp;
+    }
+}
+
+bool DcPullPlanner::OverlapReturnPathSafe(Player* tank, Unit* target, Position const& camp)
+{
+    if (CampBlockedByDoor(tank, camp) || CampOverZoneLine(tank, camp))
+        return false;
+    PathGenerator path(tank);
+    path.CalculatePath(camp.GetPositionX(), camp.GetPositionY(), camp.GetPositionZ());
+    if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2)
+        return false;
+
+    auto const live = DcHazard::Sample(tank);
+    auto const& points = path.GetPath();
+    for (size_t i = 1; i < points.size(); ++i)
+    {
+        auto const& a = points[i - 1];
+        auto const& b = points[i];
+        if (DcHazard::SegmentIsHot(live, a.x, a.y, a.z, b.x, b.y, b.z))
+            return false;
+    }
+
+    auto const spheres = DcEngageGeometry::BystanderSpheres(tank, camp, target, points);
+    return FirstSeenBystander(tank, points, spheres) < 0;
+}
+
 void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* context)
 {
     if (!botAI || !context)
@@ -632,6 +758,11 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
         // exists yet (fresh run) — identical to the old seed then.
         if (want)
         {
+            if (pull.overlapCamp)
+            {
+                pull.PublishCamp(*pull.overlapCamp, getMSTime());
+                return;
+            }
             float const setback = DcSettings::GetFloat(bot, "PullSetback");
             float const maxDrag = DcSettings::GetFloat(bot, "PullMaxDrag");
             std::optional<Position> const seed = ComputeTrailCamp(botAI, setback, maxDrag);
@@ -654,7 +785,9 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
     {
         if (DcSettings::GetBool(bot, "RecordDecisions"))
             DcPullDecisionIo::Record(bot->GetGUID().GetRawValue(), getMSTime(), obs, v);
-        DcLabTap::Verdict(bot->GetGUID().GetRawValue(), DcPullDecisionIo::VerdictName(v),
+        auto const labVerdict = v == DcPullDecision::PullVerdict::OverlapRanged
+            ? DcPullDecision::PullVerdict::Advanced : v;
+        DcLabTap::Verdict(bot->GetGUID().GetRawValue(), DcPullDecisionIo::VerdictName(labVerdict),
                           pull.predictedCount, pull.predictedCeiling);
     };
 
@@ -763,15 +896,13 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
                               "{}ms grace -> dropping the standing verdict",
                               bot->GetName(), pull.decisionTarget.ToString(),
                               kVerdictGraceMs);
-            pull.decisionTarget = ObjectGuid::Empty;
-            pull.targetLostSince = 0;
+            pull.ClearDynamicVerdict();
             apply(false, DcPullDecisionCode::None);
         }
         // HoldNoTarget: within grace — keep verdict, camp hold and daze immunity.
         return;
     }
     pull.targetLostSince = 0;
-
     // Room-clear override: a room whose RoomAggroRegistry row carries a pullOutRadius
     // (the Mechanar's Sepethrea) shrinks the room-trash exclusion to KEEP a pack
     // parked on the boss's aggro edge as clearable trash. That is only safe if the
@@ -910,7 +1041,15 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
             }
         }
 
-        DcPullDecision::PullVerdict const v = DcPullDecision::DecidePull(obs);
+        DcPullDecision::PullVerdict v = DcPullDecision::DecidePull(obs);
+        if (v == DcPullDecision::PullVerdict::Leeroy &&
+            target->GetGUID() != pull.overlapAbortTarget)
+        {
+            pull.overlapCamp = ChooseOverlapCamp(botAI, context, target);
+            obs.overlapReturnReady = pull.overlapCamp.has_value();
+            if (obs.overlapReturnReady)
+                v = DcPullDecision::DecidePull(obs);
+        }
         record(obs, v);
         switch (v)
         {
@@ -928,6 +1067,7 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
                 apply(false, DcPullDecisionCode::Leeroy);
                 break;
             case DcPullDecision::PullVerdict::Advanced:
+            case DcPullDecision::PullVerdict::OverlapRanged:
                 apply(true, DcPullDecisionCode::Advanced);
                 break;
             case DcPullDecision::PullVerdict::Leeroy:
@@ -958,6 +1098,8 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
     }
 
     // New pack: size it up fresh and stamp the latch + re-check clock.
+    pull.overlapCamp.reset();
+    pull.overlapAbortTarget.Clear();
     pull.patrolWaitSince = 0;
     DcPullClassification cls;
     bool const advanced = ClassifyPullAdvanced(botAI, target, &cls) || forceAdv;

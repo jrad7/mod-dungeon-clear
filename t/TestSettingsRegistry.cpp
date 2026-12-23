@@ -218,6 +218,15 @@ TEST(DcSettingsRegistryTest, ForceAdvancedIsOffOnBothDifficulties)
     EXPECT_FALSE(DcHasHeroicDefault(*d));
 }
 
+TEST(DcSettingsRegistryTest, OverlapRangedTagIsOptInAtEveryDifficulty)
+{
+    DcSettingDef const* d = FindDcSetting("PullOverlapRangedTag");
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->defVal, 0);
+    EXPECT_FALSE(DcHasHeroicDefault(*d));
+    EXPECT_FALSE(DcHasRaidDefault(*d));
+}
+
 TEST(DcSettingsRegistryTest, KeysAreUniqueAndLookupFindsThem)
 {
     for (DcSettingDef const& d : kDcSettings)

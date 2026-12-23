@@ -305,8 +305,21 @@ int DcEngageGeometry::FirstViolatedSphere(float botX, float botY,
     return best;
 }
 
+std::optional<float> DcEngageGeometry::PathAggroHeight(float z, float minZ, float maxZ, bool canFly,
+                                                       float combatDistance, float mobSize, float tankSize)
+{
+    // Creature::CanStartAttack uses GetDistanceZ (which subtracts both object
+    // sizes) and exempts flyers. Use the same band in collection and exposure.
+    if (canFly)
+        return std::numeric_limits<float>::infinity();
+    float const height = CREATURE_Z_ATTACK_RANGE + combatDistance + mobSize + tankSize;
+    if (z < minZ - height || z > maxZ + height)
+        return std::nullopt;
+    return height;
+}
+
 std::vector<DcEngageGeometry::AvoidSphere> DcEngageGeometry::BystanderSpheres(
-    Player* bot, Position const& legEnd, Unit* exclude)
+    Player* bot, Position const& legEnd, Unit* exclude, std::span<G3D::Vector3 const> path)
 {
     std::vector<AvoidSphere> spheres;
     if (!bot)
@@ -316,7 +329,19 @@ std::vector<DcEngageGeometry::AvoidSphere> DcEngageGeometry::BystanderSpheres(
     float const ty = bot->GetPositionY();
     float const gx = legEnd.GetPositionX();
     float const gy = legEnd.GetPositionY();
-    float const legLen = std::sqrt((gx - tx) * (gx - tx) + (gy - ty) * (gy - ty));
+    float extentSq = (gx - tx) * (gx - tx) + (gy - ty) * (gy - ty);
+    float minZ = bot->GetPositionZ(), maxZ = minZ;
+    if (!path.empty())
+    {
+        minZ = std::min(minZ, legEnd.GetPositionZ());
+        maxZ = std::max(maxZ, legEnd.GetPositionZ());
+    }
+    for (G3D::Vector3 const& p : path)
+    {
+        extentSq = std::max(extentSq, (p.x - tx) * (p.x - tx) + (p.y - ty) * (p.y - ty));
+        minZ = std::min(minZ, p.z);
+        maxZ = std::max(maxZ, p.z);
+    }
 
     float const margin = DcSettings::GetFloat(bot, "PullEnRouteMargin");
 
@@ -325,7 +350,7 @@ std::vector<DcEngageGeometry::AvoidSphere> DcEngageGeometry::BystanderSpheres(
     // touch the line. kMaxAggroReach mirrors the pull classifier's clamp (45yd
     // notice + reach).
     constexpr float kMaxAggroReach = 50.0f;
-    float const searchRadius = legLen + kMaxAggroReach + margin;
+    float const searchRadius = std::sqrt(extentSq) + kMaxAggroReach + margin;
 
     std::list<Creature*> nearby;
     Acore::AnyUnitInObjectRangeCheck check(bot, searchRadius);
@@ -358,12 +383,22 @@ std::vector<DcEngageGeometry::AvoidSphere> DcEngageGeometry::BystanderSpheres(
             continue;
         if (exclude && exclude->GetExactDist2d(c) <= kPackRadius)
             continue;
-        // Another floor: near in plan view, unreachable in fact. Same constant the
-        // pull estimate and the corridor guards use.
-        if (std::fabs(c->GetPositionZ() - bot->GetPositionZ()) > DC_Z_LEVEL_TOLERANCE)
-            continue;
-
+        float const z = c->GetPositionZ();
         AvoidSphere s;
+        if (path.empty())
+        {
+            // Keep the old floor heuristic for the detour and sweep.
+            if (z < minZ - DC_Z_LEVEL_TOLERANCE || z > maxZ + DC_Z_LEVEL_TOLERANCE)
+                continue;
+        }
+        else
+        {
+            auto const height = PathAggroHeight(z, minZ, maxZ, c->CanFly(),
+                c->m_CombatDistance, c->GetObjectSize(), bot->GetObjectSize());
+            if (!height)
+                continue;
+            s.maxAggroHeight = *height;
+        }
         s.x = c->GetPositionX();
         s.y = c->GetPositionY();
         s.z = c->GetPositionZ();
@@ -380,7 +415,7 @@ std::vector<DcEngageGeometry::AvoidSphere> DcEngageGeometry::BystanderSpheres(
 
 int DcEngageGeometry::FirstViolatedSphereOnPolyline(
     std::vector<G3D::Vector3> const& polyline,
-    std::vector<AvoidSphere> const& spheres, size_t& legOut)
+    std::vector<AvoidSphere> const& spheres, size_t& legOut, LegExposure const& exposed)
 {
     // Legs in ROUTE ORDER — the contract difference from FirstViolatedSphere
     // (see the header note): the sphere to stop at is the one violated earliest
@@ -403,7 +438,7 @@ int DcEngageGeometry::FirstViolatedSphereOnPolyline(
             float const dx = s.x - polyline[leg].x;
             float const dy = s.y - polyline[leg].y;
             float const d2 = dx * dx + dy * dy;
-            if (d2 < bestDist2)
+            if (d2 < bestDist2 && (!exposed || exposed(polyline[leg], polyline[leg + 1], s)))
             {
                 bestDist2 = d2;
                 best = static_cast<int>(i);
@@ -416,6 +451,67 @@ int DcEngageGeometry::FirstViolatedSphereOnPolyline(
         }
     }
     return -1;
+}
+
+bool DcEngageGeometry::BystanderCoversPoint(AvoidSphere const& sphere, Position const& point)
+{
+    float const dx = point.GetPositionX() - sphere.x;
+    float const dy = point.GetPositionY() - sphere.y;
+    return dx * dx + dy * dy <= sphere.r * sphere.r &&
+           std::fabs(point.GetPositionZ() - sphere.z) <= sphere.maxAggroHeight;
+}
+
+bool DcEngageGeometry::VisibleAggroOnLeg(
+    G3D::Vector3 const& a, G3D::Vector3 const& b, AvoidSphere const& sphere,
+    std::function<bool(G3D::Vector3 const&)> const& sees)
+{
+    float const maxHeight = sphere.maxAggroHeight;
+    G3D::Vector3 const d = b - a;
+    float const x = a.x - sphere.x;
+    float const y = a.y - sphere.y;
+    float const z = a.z - sphere.z;
+    float const radiusSq = sphere.r * sphere.r;
+    float first = 0.0f, last = 1.0f;
+    float const lengthSq = d.x * d.x + d.y * d.y;
+    if (lengthSq > 0.0f)
+    {
+        float const center = -(x * d.x + y * d.y) / lengthSq;
+        float const cross = x * d.y - y * d.x;
+        float const slack = radiusSq - cross * cross / lengthSq;
+        if (slack < 0.0f)
+            return false;
+        float const half = std::sqrt(slack / lengthSq);
+        first = std::max(first, center - half);
+        last = std::min(last, center + half);
+    }
+    else if (x * x + y * y > radiusSq)
+        return false;
+
+    if (d.z != 0.0f)
+    {
+        float const lo = (-maxHeight - z) / d.z;
+        float const hi = (maxHeight - z) / d.z;
+        first = std::max(first, std::min(lo, hi));
+        last = std::min(last, std::max(lo, hi));
+    }
+    else if (std::fabs(z) > maxHeight)
+        return false;
+
+    if (first > last)
+        return false;
+
+    // Include both ends: a corner can hide the nearest point but expose the
+    // latter part of the aggro interval; a ramp can enter it off-centre.
+    if (sees(a + d * first))
+        return true;
+    float const covered = (last - first) * d.length();
+    if (covered == 0.0f)
+        return false;
+    unsigned const steps = static_cast<unsigned>(std::ceil(covered));
+    for (unsigned i = 1; i <= steps; ++i)
+        if (sees(a + d * (first + (last - first) * (float(i) / float(steps)))))
+            return true;
+    return false;
 }
 
 std::optional<G3D::Vector3> DcEngageGeometry::SegmentCircleEntry(
