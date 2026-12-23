@@ -95,7 +95,10 @@ public:
     // keeps walking back, up to `maxDrag`, until clear. Cleared route behind the
     // tank is inherently safe ground (we already killed through it). When the
     // cleared route behind is too short (e.g. the first pull near the entrance) it
-    // falls back to a straight line away from the target, snapped to the navmesh.
+    // falls back to the long-path route behind the tank, then the last pull's camp,
+    // then a straight line back along the short trail or away from the target,
+    // snapped to the navmesh. The last two must clear `safeRadius`; if neither does,
+    // the camp is the end of the short trail or the tank's own spot.
     // Returns nullopt only when there is no usable position at all (no bot/target).
     // The chosen point's clearance is written to `clearanceOut` (FLT_MAX when no
     // other pack exists) and how far back it sits to `dragOut`, for the plan log.
