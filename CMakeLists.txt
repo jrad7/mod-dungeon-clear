@@ -369,7 +369,7 @@ AC_ADD_CONFIG_FILE("${CMAKE_CURRENT_LIST_DIR}/conf/mod_dungeon_clear.conf.dist")
 #    of range — fell under the world / wedged — the leader teleports the strays to
 #    itself. Pure header-only Decide(Inputs, members) -> Result kernel, edge-pinned
 #    by t/TestStrandedRecovery; DcStrandedRecovery is the engine glue — leader-only
-#    clock ownership, the DcRunState progress* fields, a harness-mirroring progress
+#    clock ownership, the DcRunState progress* fields, a progress
 #    detector (encounter mask / cleared anchors / closing distance) and the group
 #    teleport. Paired with the leader-only DungeonClearRecoverStranded{Trigger,
 #    Action} rung at DcRel::StrandedRecovery = 42.)

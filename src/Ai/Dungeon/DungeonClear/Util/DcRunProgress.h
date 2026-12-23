@@ -15,9 +15,9 @@ class PlayerbotAI;
 // no-progress failsafes share, and the last-seen snapshot each of them needs to
 // answer it.
 //
-// Three signals, mirroring the test harness's livelock net (DcTestRunJob) so the
-// live failsafes and the harness can never disagree about what a frozen run
-// looks like:
+// Three signals. The test harness's livelock net (DcTestRunJob) reads them too, but
+// it also counts the tank's victim at a new low in health and eventProgressSeq, and
+// it keeps a closest approach per anchor, a Mark only the current anchor's.
 //
 //   1. the instance's completed-encounter mask grew (a boss/objective finished),
 //   2. the clear's cleared-anchor set grew,

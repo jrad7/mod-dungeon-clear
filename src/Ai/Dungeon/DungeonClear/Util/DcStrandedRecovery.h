@@ -35,7 +35,7 @@ class Player;
 // survivors stranded for ten minutes apiece, all five killed by the 600s
 // no-progress watchdog with this failsafe never once evaluated.
 //
-// PROGRESS SIGNAL mirrors the test-harness livelock net (DcTestRunJob): the clock
+// PROGRESS SIGNAL is DcRunProgress, close to the harness livelock net: the clock
 // re-stamps whenever a boss/objective completes or the tank closes on the next
 // anchor, and combat re-arms it wholesale (a fight is progress) so neither a long
 // boss fight nor a slow rest ever trips the failsafe. Only a genuine freeze — the
