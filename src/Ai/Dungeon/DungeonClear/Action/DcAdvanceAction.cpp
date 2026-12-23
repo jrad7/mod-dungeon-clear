@@ -2313,6 +2313,10 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
     if (Step s = TryBossNotPresentStall(st); s != Step::Continue)
         return s == Step::ReturnTrue;
 
+    // A route glide can body-pull the pack before Engage Trash gets a tick.
+    if (DcPatrolIntercept::TryHoldApproach(bot, context, botAI))
+        return true;
+
     // Bookkeeping: on a boss change wipe the per-approach counters so a stale
     // count from the previous pull doesn't bleed into the new approach. The
     // sticky engage-trash target isn't part of the approach struct — reset it

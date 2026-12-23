@@ -777,7 +777,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             if (ScriptedPullStage const* stage =
                     DcTickMemoAccess::ScriptedStage(bot, context))
             {
-                pull.PublishCamp(Position(stage->campX, stage->campY, stage->campZ), now);
+                Position const stageCamp(stage->campX, stage->campY, stage->campZ);
+                if (DcPatrolIntercept::TryHold(bot, context, trash, &stageCamp))
+                    return true;
+                pull.PublishCamp(stageCamp, now);
                 pull.scriptedStage = static_cast<int32>(stage->order);
                 pull.losPull = false;   // the stand spot, not a camp LOS break
                 pull.pullTarget = trash->GetGUID();
@@ -890,6 +893,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             bool const roomLane = laneState == DcRoomLane::Ok;
             if (roomLane)
             {
+                if (DcPatrolIntercept::TryHold(bot, context, trash, &pull.laneCamp))
+                    return true;
                 if (!pull.HasCamp() || camp.GetExactDist2d(&pull.laneCamp) > 1.0f)
                     pull.PublishCamp(pull.laneCamp, now);
                 else
@@ -908,6 +913,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             }
             if (toTrash > commitRange && !roomLane)
             {
+                ObjectGuid const targetGuid = trash->GetGUID();
                 // Room-wide-aggro pre-clear (RoomAggroRegistry): the pull is aimed
                 // at a ROOM mob near a flagged boss, not a corridor pack. Yielding
                 // to Advance here would glide the tank toward the BOSS and wake it
@@ -923,12 +929,17 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     if (std::optional<Position> ahead = DcPullPlanner::ComputeSafeCamp(
                             botAI, trash, sb, sr, md, clr, drg))
                     {
-                        if (!pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
-                                                   camp.GetExactDist2d(trash))
-                            pull.PublishCamp(*ahead, now);
+                        bool const adopt = !pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
+                                                            camp.GetExactDist2d(trash);
+                        if (DcPatrolIntercept::TryHold(bot, context, trash, adopt ? &*ahead : &camp))
+                            return true;
+                        if (adopt)
+                            pull.PublishCamp(*ahead, now, targetGuid);
                         else
-                            pull.TouchCampOwnership(now);
+                            pull.TouchCampOwnership(now, targetGuid);
                     }
+                    else if (DcPatrolIntercept::TryHold(bot, context, trash))
+                        return true;
                     // Walk to the room trash, skirting the boss's aggro sphere if
                     // the direct line clips it (RoomAggroSkirtPoint) — the same
                     // detour EngageDirect applies, so the pull-idle approach can't
@@ -992,7 +1003,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                         return false;
                     }
                     if (!DungeonClearMath::ShouldKeepAvoidDetour(
-                            now, toTrash, DC_PULL_AVOID_STALL_MS,
+                            getMSTime(), toTrash, DC_PULL_AVOID_STALL_MS,
                             DC_PULL_AVOID_PROGRESS_YD, pull.avoidSinceMs,
                             pull.avoidBestDist))
                     {
@@ -1035,9 +1046,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                     // "no change" is still an ownership decision (TouchCampOwnership),
                     // and Advance's scout-trailing must not wrestle the camp meanwhile
                     // (see campPublishedMs / DC_CAMP_PUBLISH_FRESH_MS).
-                    if (!pull.HasCamp() || candToTrash + 3.0f < camp.GetExactDist2d(trash))
+                    bool const adopt = !pull.HasCamp() || candToTrash + 3.0f < camp.GetExactDist2d(trash);
+                    if (DcPatrolIntercept::TryHold(bot, context, trash, adopt ? &*ahead : &camp))
+                        return true;
+                    if (adopt)
                     {
-                        pull.PublishCamp(*ahead, now);
+                        pull.PublishCamp(*ahead, now, targetGuid);
                         DC_PULL_DEBUG("[DC:{}] pull idle: target {} at {:.1f}yd > start "
                                       "range {:.1f} -> party advances to camp "
                                       "({:.1f},{:.1f},{:.1f}) {:.1f}yd from pack while "
@@ -1049,8 +1063,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                         return driveBystanderDetour();
                     }
                     // Hysteresis kept the old camp: still assert ownership this tick.
-                    pull.TouchCampOwnership(now);
+                    pull.TouchCampOwnership(now, targetGuid);
                 }
+                else if (DcPatrolIntercept::TryHold(bot, context, trash))
+                    return true;
                 DC_PULL_TRACE("[DC:{}] pull idle: target {} at {:.1f}yd > start range "
                               "{:.1f} -> glide closer before committing",
                               bot->GetName(), trash->GetGUID().ToString(), toTrash,
@@ -1080,11 +1096,11 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             else
                 camped = DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
                                                         maxDrag, clearance, drag);
-            pull.PublishCamp(camped.has_value()
-                                 ? *camped
-                                 : Position(bot->GetPositionX(), bot->GetPositionY(),
-                                            bot->GetPositionZ()),
-                             now);
+            if (!camped)
+                camped.emplace(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            if (!roomLane && DcPatrolIntercept::TryHold(bot, context, trash, &*camped))
+                return true;
+            pull.PublishCamp(*camped, now);
 
             // Record whether this is a line-of-sight pull (ranged pack, camp placed
             // to break LOS) so the addon status line can announce it. Mirrors the
@@ -1190,6 +1206,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
             // Tag the pack. The moment combat starts the non-combat trigger stops
             // firing and DungeonClearPullManeuverAction drags it back to camp.
             Unit* trash = next.has_value() ? DcTargeting::GetPullTarget(botAI) : nullptr;
+            if (DcPatrolIntercept::TryHold(bot, context, trash, &camp))
+                return true;
             if (!trash)
             {
                 // Pack died / despawned before we tagged it — nothing to pull.
@@ -1222,8 +1240,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
 
             // Tag-leg budget: the camp-to-target span, so a pull-back's long haul
             // out to the boss gets a proportionate watchdog (see DcPullLegTimeoutMs).
-            // The wait for a gate boss does not count against it.
-            if (pull.PhaseElapsedMs(now) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
+            // Exclude the authored gate wait and any forecast credit applied this tick.
+            if (pull.PhaseElapsedMs(getMSTime()) > DcPullLegTimeoutMs(pull, camp.GetExactDist(trash)))
             {
                 // Stalled without aggro (e.g. the tag resisted and we never closed).
                 // Hand this pack to the normal walk-in engage so the run never hangs —
@@ -1642,7 +1660,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                 // stand spot: the moment its next step is the walk-in, which is the
                 // same event the ordinary pull has always measured from.
                 bool const closingFromStand = pull.scriptedStage >= 0 && pull.scriptedAtStandMs != 0;
-                uint32 const closingSince = closingFromStand ? pull.scriptedAtStandMs : since;
+                uint32 const closingSince = closingFromStand ? pull.scriptedAtStandMs : pull.phaseSince;
+                uint32 const closingNow = getMSTime();
 
                 // AND ON A SCRIPTED STAGE THE CREEP IS BOUNDED — the guard rail behind
                 // the clock. An ordinary pull may creep all the way to body contact
@@ -1659,9 +1678,9 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
 
                 tagStop = DungeonClearMath::PullTagStopDistance(
                     aggroRange, meleeReach,
-                    DcPatrolGateElapsed(now > closingSince ? now - closingSince : 0,
-                                        closingFromStand ? pull.GateHeldSinceStandMs(now)
-                                                         : pull.GateHeldMs(now)),
+                    DcPatrolGateElapsed(closingNow > closingSince ? closingNow - closingSince : 0,
+                                        closingFromStand ? pull.GateHeldSinceStandMs(closingNow)
+                                                         : pull.GateHeldMs(closingNow)),
                     DC_PULL_TAG_CREEP_GRACE_MS, DC_PULL_TAG_CREEP_YARDS_PER_SEC,
                     creepFloor, forceTag);
             }
