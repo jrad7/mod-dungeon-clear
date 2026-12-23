@@ -311,6 +311,36 @@ TEST(DungeonEventAdvance, FailedRequiredStallsOptionalSkips)
               EventDriveOutcome::Skipped);
 }
 
+TEST(DungeonEventWait, PlainWaitIgnoresInstanceData)
+{
+    DungeonEvent e = EventBuilder(0, 1, "e").Wait(10000).Build();
+    EventStep const& s = e.steps[0];
+    EXPECT_FALSE(DungeonEventExecutor::WaitStepDone(s, 9999, 100));
+    EXPECT_TRUE(DungeonEventExecutor::WaitStepDone(s, 10000, 0));
+}
+
+TEST(DungeonEventWait, InstanceDataWaitEndsWhenReachedOrAtDeadline)
+{
+    DungeonEvent e = EventBuilder(0, 1, "e").WaitForInstanceData(0, 9, 15000).Build();
+    EventStep const& s = e.steps[0];
+    EXPECT_EQ(s.kind, EventStepKind::Wait);
+
+    EXPECT_FALSE(DungeonEventExecutor::WaitStepDone(s, 0, 8));
+    EXPECT_FALSE(DungeonEventExecutor::WaitStepDone(s, 14999, 8));
+    EXPECT_TRUE(DungeonEventExecutor::WaitStepDone(s, 0, 9));
+    EXPECT_TRUE(DungeonEventExecutor::WaitStepDone(s, 0, 12));
+    // The event continues at the deadline even if the phase never arrives.
+    EXPECT_TRUE(DungeonEventExecutor::WaitStepDone(s, 15000, 8));
+}
+
+TEST(DungeonEventWait, InstanceDataWaitOutlastsAShortConfiguredStepTimeout)
+{
+    DungeonEvent e = EventBuilder(0, 1, "e").WaitForInstanceData(0, 9, 15000).Build();
+    DungeonEventProgress p = Prog(1);
+    EXPECT_EQ(DungeonEventExecutor::Advance(e, p, StepResult::Running, 14999, 5000),
+              EventDriveOutcome::Running);
+}
+
 // --- DungeonEventRegistry (shipped table) ---------------------------------
 
 TEST(DungeonEventRegistryTest, FindAndHasEvents)
@@ -481,7 +511,7 @@ TEST(DungeonEventRegistryTest, ZulFarrakTempleEventShape)
     EXPECT_TRUE(e->persistent);
     EXPECT_TRUE(e->required);
 
-    ASSERT_EQ(e->steps.size(), 9u);
+    ASSERT_EQ(e->steps.size(), 10u);
 
     // 1. kill the executioner (engage-driven), then crack a cage to start it.
     EXPECT_EQ(e->steps[0].kind, EventStepKind::KillCreature);
@@ -505,24 +535,32 @@ TEST(DungeonEventRegistryTest, ZulFarrakTempleEventShape)
     EXPECT_EQ(e->steps[4].creatureEntry, 7275u);  // Sezz'ziz
     EXPECT_TRUE(e->steps[4].engage);
 
-    // 4. goblin FIRST (opens the door), then a short dwell before provoking Bly.
+    // 4. give the crew a bounded wait to gather (DATA_PYRAMID reaches
+    //    MOVED_DOWNSTAIRS, 9) before Weegli's door run can pre-empt it.
+    EXPECT_EQ(e->steps[5].kind, EventStepKind::Wait);
+    EXPECT_EQ(e->steps[5].instanceDataId, 0);   // DATA_PYRAMID
+    EXPECT_EQ(e->steps[5].instanceDataMin, 9u);  // PYRAMID_MOVED_DOWNSTAIRS
+    EXPECT_GT(e->steps[5].durationMs, 0u);
+
+    // 5. goblin FIRST (opens the door), then a short dwell before provoking Bly.
     //    Both gossips skip if the NPC is dead so a lost helper can't deadlock, and
     //    wait for the crew to finish walking down before talking.
-    EXPECT_EQ(e->steps[5].kind, EventStepKind::Gossip);
-    EXPECT_EQ(e->steps[5].creatureEntry, 7607u);  // Weegli
-    EXPECT_TRUE(e->steps[5].skipIfMissing);
-    EXPECT_TRUE(e->steps[5].waitForStill);
-    EXPECT_EQ(e->steps[6].kind, EventStepKind::Wait);
-    EXPECT_GT(e->steps[6].durationMs, 0u);
+    EXPECT_EQ(e->steps[6].kind, EventStepKind::Gossip);
+    EXPECT_EQ(e->steps[6].creatureEntry, 7607u);  // Weegli
+    EXPECT_TRUE(e->steps[6].skipIfMissing);
+    EXPECT_TRUE(e->steps[6].waitForStill);
+    EXPECT_EQ(e->steps[7].kind, EventStepKind::Wait);
+    EXPECT_GT(e->steps[7].durationMs, 0u);
+    EXPECT_LT(e->steps[7].instanceDataId, 0);
 
-    // 5. human starts the fight; killing Bly ends the event.
-    EXPECT_EQ(e->steps[7].kind, EventStepKind::Gossip);
-    EXPECT_EQ(e->steps[7].creatureEntry, 7604u);  // Bly
-    EXPECT_TRUE(e->steps[7].skipIfMissing);
-    EXPECT_TRUE(e->steps[7].waitForStill);
-    EXPECT_EQ(e->steps[8].kind, EventStepKind::KillCreature);
-    EXPECT_EQ(e->steps[8].creatureEntry, 7604u);
-    EXPECT_TRUE(e->steps[8].engage);
+    // 6. human starts the fight; killing Bly ends the event.
+    EXPECT_EQ(e->steps[8].kind, EventStepKind::Gossip);
+    EXPECT_EQ(e->steps[8].creatureEntry, 7604u);  // Bly
+    EXPECT_TRUE(e->steps[8].skipIfMissing);
+    EXPECT_TRUE(e->steps[8].waitForStill);
+    EXPECT_EQ(e->steps[9].kind, EventStepKind::KillCreature);
+    EXPECT_EQ(e->steps[9].creatureEntry, 7604u);
+    EXPECT_TRUE(e->steps[9].engage);
 }
 
 // ZulFarrak Sacred Pool (Gahz'rilla) event (map 209, id 2): a PERSISTENT anchored

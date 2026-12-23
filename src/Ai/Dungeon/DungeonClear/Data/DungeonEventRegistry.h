@@ -70,7 +70,8 @@ enum class EventStepKind : uint8
                              // KillCreature — a point-anchored room pre-clear.
     CastSpell,               // leader casts spellId on self (milestone 2+)
     UseItem,                 // leader uses itemId (milestone 2+)
-    Wait,                    // dwell `durationMs` then continue
+    Wait,                    // dwell `durationMs` then continue; with an
+                             // instance-data gate, continue early once it is met
     Custom,                  // escape hatch -> ObjectiveHookRegistry hookId
     EscortCreature,          // PROTECT a moving NPC (Wailing Caverns' Disciple of
                              // Naralex) the whole way to its destination: start its
@@ -1014,6 +1015,10 @@ public:
     //   .MoveToHoldUntilSpawn(x, y, z, r, NPC_A).OrSpawnOf({NPC_B, NPC_C})
     EventBuilder& OrSpawnOf(std::vector<uint32> entries);
     EventBuilder& Wait(uint32 durationMs);
+    // Wait until GetData(dataId) >= minValue, but never longer than maxWaitMs:
+    // the event continues either way. For a script phase that normally arrives
+    // on its own and only makes the next step more reliable.
+    EventBuilder& WaitForInstanceData(uint32 dataId, uint32 minValue, uint32 maxWaitMs);
     EventBuilder& Custom(uint32 hookId);
     // Protect a moving escortee (see EventStepKind::EscortCreature). `escortee` is
     // the NPC entry, `startGossipOption` the menu option that starts (and, when the
