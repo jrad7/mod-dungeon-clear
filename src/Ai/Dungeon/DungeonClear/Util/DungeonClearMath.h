@@ -1292,6 +1292,28 @@ namespace DungeonClearMath
     // construction.
     inline constexpr float TrailJumpGuard = 12.0f;
 
+    // ---- pull-camp clearance (DcPullPlanner::ComputeSafeCamp) ---------------
+
+    // 2D distance from a candidate camp to the nearest other-pack hostile, max()
+    // when there is none. A hostile counts when it shares a floor with the CAMP,
+    // where the fight happens, or with the pulled target. Gating on the target
+    // alone hides the camp's neighbours when the target stands on a stair above it
+    // (Stockade: 27.3yd reported, 8.8yd real).
+    inline float CampClearance(std::vector<Position> const& hostiles, Position const& camp,
+                               float targetZ, float zTolerance)
+    {
+        float nearest = std::numeric_limits<float>::max();
+        for (Position const& h : hostiles)
+        {
+            float const z = h.GetPositionZ();
+            if (std::fabs(z - camp.GetPositionZ()) > zTolerance &&
+                std::fabs(z - targetZ) > zTolerance)
+                continue;
+            nearest = std::min(nearest, camp.GetExactDist2d(&h));
+        }
+        return nearest;
+    }
+
     // ---- off-line rejoin rung (DungeonClearAdvanceAction) -------------------
 
     // Is the bot off the corridor, WITH HYSTERESIS? The rejoin rung engages at

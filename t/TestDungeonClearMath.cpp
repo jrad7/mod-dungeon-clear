@@ -3680,3 +3680,33 @@ TEST(DungeonClearLeaderAssistTest, GroupmateFallbackHasHysteresis)
     // A real round-the-corner distance walks again.
     EXPECT_FALSE(DungeonClearMath::LeaderAssistFallbackYields(15.1f, true, in, out));
 }
+
+// Stockade, numbers from a live run: the target stood on the entrance stairs and the
+// camp was projected onto the cell floor below. The cells are 5.4yd under the target
+// but on the camp's own floor, so they decide the clearance.
+TEST(DungeonClearCampClearanceTest, CountsHostilesOnTheCampsFloor)
+{
+    std::vector<Position> const mobs = {
+        Position(80.7f, 16.8f, -26.4f),  // cell next to the camp
+        Position(93.5f, 3.0f, -25.5f),   // corridor, within 5yd of the target's height
+    };
+    Position const camp(77.1f, 24.8f, -26.3f);
+    EXPECT_NEAR(DungeonClearMath::CampClearance(mobs, camp, -21.0f, 5.0f), 8.8f, 0.1f);
+}
+
+TEST(DungeonClearCampClearanceTest, CountsHostilesOnTheTargetsFloor)
+{
+    std::vector<Position> const mobs = {Position(10.0f, 0.0f, 0.0f)};
+    Position const camp(0.0f, 0.0f, 8.0f);
+    EXPECT_NEAR(DungeonClearMath::CampClearance(mobs, camp, 0.0f, 5.0f), 10.0f, 1e-3f);
+}
+
+TEST(DungeonClearCampClearanceTest, IgnoresHostilesOnAnyOtherFloor)
+{
+    std::vector<Position> const mobs = {Position(1.0f, 0.0f, 20.0f)};
+    Position const camp(0.0f, 0.0f, 0.0f);
+    EXPECT_EQ(DungeonClearMath::CampClearance(mobs, camp, 0.0f, 5.0f),
+              std::numeric_limits<float>::max());
+    EXPECT_EQ(DungeonClearMath::CampClearance({}, camp, 0.0f, 5.0f),
+              std::numeric_limits<float>::max());
+}

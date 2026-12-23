@@ -62,6 +62,8 @@ struct DcPullContext
                                                  // (0,0,0) = unset
     std::vector<Position> breadcrumbs;           // recently-walked trail used to
                                                  // place the camp behind the tank
+    Position    lastFightCamp;                   // camp of the last pull, for when
+                                                 // the trail no longer reaches it
     float       returnLegStartDist = 0.0f;       // bot->camp distance stamped when
                                                  // the drag-back (Returning) begins;
                                                  // the turn-and-plant gate requires
@@ -514,6 +516,7 @@ struct DcPullContext
     // on a problem pack.
     void EnterEngage(uint32 nowMs)
     {
+        lastFightCamp = camp;
         DcLabTap::Phase(this, static_cast<uint32>(phase), static_cast<uint32>(DcPullPhase::Engage), nowMs);
         phase = DcPullPhase::Engage;
         phaseSince = nowMs;
