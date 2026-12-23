@@ -267,44 +267,54 @@ namespace
     }
 
     // --- Timmy the Cruel (live side, Crusaders' Square) ------------------
-    // Timmy (10808) is a STATIC spawn his SmartAI keeps INVISIBLE + passive
-    // (faction 35) until no Crimson trash — Crimson Guardsman 10418 / Crimson
-    // Conjuror 10419 / Crimson Gallant 10424 — remains within 40yd (conditions.sql
-    // source_type 22, condition 29). Only then does he flip visible + hostile and
-    // yell "TIMMY!". The dungeon-clear tank, walking straight to his boss anchor,
-    // reached his spot before the pack was cleared and stalled on an un-engageable
-    // boss (issue #5). A conditional ClearRadius — same shape as the ziggurat
-    // acolyte clears — drives the tank to clear his pack first, then he activates.
+    // Timmy (10808) is a STATIC spawn his SmartAI keeps INVISIBLE + immune until
+    // the Crimson pack in the square is dead. The core tests for a living
+    // Guardsman 10418, Conjuror 10419, Initiate 10420 or Gallant 10424 within
+    // 70yd of him (AC #27241, conditions source_type 22, condition 29); a server
+    // with its own scripts may key him to one of them instead. Only then does he
+    // turn visible + hostile and yell "TIMMY!". The dungeon-clear tank, walking
+    // straight to his boss anchor, reached his spot before the pack was cleared
+    // and stalled on an un-engageable boss (issue #5). A conditional ClearRadius
+    // drives the tank to clear his pack first, then he activates.
+    //
+    // "No hostile found from the centre" is not "the pack is dead": ClearRadius
+    // skips a guard its strict path probe rejects. One Done with a guard still up
+    // latched the event, and the party then held at an invisible Timmy until the
+    // run timed out. So a KillCreatureEngage per pack entry follows the clear: it
+    // walks a detour to a guard, and yields the tick while the one it scans is out
+    // of reach. And the event is REPEATABLE: his own visibility ends it, not a latch.
     constexpr uint32 STR_TIMMY = 10808;
-    constexpr uint32 STR_CRIMSON_GUARDSMAN = 10418;
-    constexpr uint32 STR_CRIMSON_CONJUROR = 10419;
-    constexpr uint32 STR_CRIMSON_GALLANT = 10424;
-    constexpr float STR_TIMMY_X = 3651.62f;
-    constexpr float STR_TIMMY_Y = -3190.08f;
-    constexpr float STR_TIMMY_Z = 126.96f;
-    constexpr float STR_TIMMY_TEST_RADIUS = 40.0f;   // matches the SmartAI gate
-    constexpr float STR_TIMMY_CLEAR_RADIUS = 44.0f;  // clear a touch wider than tested
+    constexpr uint32 STR_TIMMY_PACK[] = { 10418, 10419, 10420, 10424 };
+    // The middle of the square: every pack spawn is within 39yd of it.
+    constexpr float STR_TIMMY_X = 3662.8f;
+    constexpr float STR_TIMMY_Y = -3175.2f;
+    constexpr float STR_TIMMY_Z = 126.6f;
+    constexpr float STR_TIMMY_TEST_RADIUS = 70.0f;   // matches the core's conditions
+    constexpr float STR_TIMMY_CLEAR_RADIUS = 42.0f;
     constexpr float STR_TIMMY_ZBAND = 12.0f;
+    // Scanned from the tank (combat reach comes on top), which ends the clear within
+    // 12yd of the centre: covers every pack spawn from there. Not wider: the guards
+    // behind the closed Bastion Door start 55yd from the pack's northernmost spawn.
+    constexpr float STR_TIMMY_PACK_SCAN = 50.0f;
     // Only ARM the event once the tank is in Timmy's corner of the live side.
     // 60yd is well outside the boss engage range (so the pre-clear owns the
     // approach before the tank tries to pull passive Timmy) yet close enough that
-    // the near edge of his pack is engage-reachable when it arms. Measured to his
-    // static spawn, so it needs no loaded creature. WHY the gate exists: unlike
+    // the near edge of his pack is engage-reachable when it arms. Measured to the
+    // clear's centre, so it needs no loaded creature. WHY the gate exists: unlike
     // the ziggurat conditions (monotonic instance data that only turns true once
     // the tank is already at the chamber), this is a CREATURE-PRESENCE test that
     // reads true from the moment the map's grids load — i.e. with the tank still
     // at the instance entrance. A due conditional event drives immediately, and
     // the executor's ClearRadius step, evaluated from that far position, finds no
-    // reachable hostile and reports Done — latching the event "complete" before
-    // the tank has moved (the "Timmy room already cleared at the entrance" bug).
+    // reachable hostile (the "Timmy room already cleared at the entrance" bug, when
+    // that Done still latched the event).
     // Proximity-gating the condition keeps it un-due until the tank is actually
     // there, exactly like the ziggurats.
     constexpr float STR_TIMMY_NEAR = 60.0f;
 
-    // DUE while the tank is near Timmy AND he is still gated: any Crimson pack
-    // member alive within 40yd of him. Reads false once they're cleared (he
-    // activates), he's gone, or the tank is not yet in his corner — so the event
-    // fires exactly in the "at Timmy, pack still up" window and latches on clear.
+    // DUE while the tank is near Timmy AND he is still hidden with any of his pack
+    // alive within 70yd of him. Reads false once he has shown himself, he's gone,
+    // or the tank is not yet in his corner.
     bool StrTimmyGated(Player* bot, AiObjectContext* /*context*/)
     {
         if (!bot ||
@@ -313,9 +323,12 @@ namespace
         Creature* timmy = DcTargeting::FindLiveCreatureOnMap(bot, STR_TIMMY);
         if (!timmy)
             return false;  // grid not streamed in yet, or Timmy already dead
-        return timmy->FindNearestCreature(STR_CRIMSON_GUARDSMAN, STR_TIMMY_TEST_RADIUS, /*alive*/ true) ||
-               timmy->FindNearestCreature(STR_CRIMSON_CONJUROR, STR_TIMMY_TEST_RADIUS, /*alive*/ true) ||
-               timmy->FindNearestCreature(STR_CRIMSON_GALLANT, STR_TIMMY_TEST_RADIUS, /*alive*/ true);
+        if (timmy->IsVisible())
+            return false;  // awake: he is the boss pull's now
+        for (uint32 const entry : STR_TIMMY_PACK)
+            if (timmy->FindNearestCreature(entry, STR_TIMMY_TEST_RADIUS, /*alive*/ true))
+                return true;
+        return false;
     }
 }
 
@@ -391,14 +404,22 @@ void RegisterStratholmeEvents(std::vector<DungeonEvent>& out)
                       .Build());
 
     // --- Timmy the Cruel pre-clear (conditional, id 6) ---------------------
-    // Fires while his Crimson pack is still up within 40yd; the ClearRadius drives
-    // the tank to clear it so his SmartAI flips him visible + hostile, then the
-    // boss anchor engages him. See the StrTimmyGated note.
+    // Fires while he is hidden and his Crimson pack is still up within 70yd; the
+    // ClearRadius drives the tank to clear it so his SmartAI flips him visible +
+    // hostile, then the boss anchor engages him. See the StrTimmyGated note.
+    // PanelAfterBoss, not PanelBeforeBoss: this event never latches, so a BeforeBoss
+    // gate would stand the dynamic trash pull down near Timmy until he is dead, and
+    // that pull helps to clear his pack.
     out.push_back(EventBuilder(329, 6, "Timmy the Cruel (clear his pack)")
                       .Conditional(&StrTimmyGated)
-                      .PanelBeforeBoss(STR_TIMMY)
+                      .Repeatable()
+                      .PanelAfterBoss(STR_TIMMY)
                       .ClearRadius(STR_TIMMY_X, STR_TIMMY_Y, STR_TIMMY_Z,
                                    STR_TIMMY_CLEAR_RADIUS, STR_TIMMY_ZBAND)
+                      .KillCreatureEngage(STR_TIMMY_PACK[0], 1, STR_TIMMY_PACK_SCAN)
+                      .KillCreatureEngage(STR_TIMMY_PACK[1], 1, STR_TIMMY_PACK_SCAN)
+                      .KillCreatureEngage(STR_TIMMY_PACK[2], 1, STR_TIMMY_PACK_SCAN)
+                      .KillCreatureEngage(STR_TIMMY_PACK[3], 1, STR_TIMMY_PACK_SCAN)
                       .Build());
 
     out.push_back(EventBuilder(329, 1, "Ziggurat 1 acolytes (Baroness)")
