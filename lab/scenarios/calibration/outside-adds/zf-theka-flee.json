@@ -1,0 +1,184 @@
+{
+  "schema": 1,
+  "about": "Theka corner: priest retreat at estimated speed. Compare the first Witch Doctor engagement with the Shadowcaster death. Remaining health and threat are reconstructed.",
+  "geometry": {
+    "map": 209,
+    "dungeon": "zf",
+    "heroic": false,
+    "region": {
+      "center": [
+        1660,
+        876,
+        9
+      ],
+      "radius": 125
+    },
+    "objective": 7272,
+    "objectiveName": "Theka the Martyr"
+  },
+  "actors": {
+    "native": {
+      "packs": {
+        "target": [
+          42627
+        ],
+        "witch-doctor": [
+          43704
+        ],
+        "north": [
+          42633,
+          43695,
+          43697,
+          42634
+        ],
+        "ridge": [
+          44163,
+          44162,
+          44164,
+          44165,
+          44169,
+          44170,
+          44177
+        ],
+        "bend": [
+          44225,
+          45708
+        ],
+        "roamers": [
+          45709,
+          44191,
+          81449,
+          42619,
+          42626,
+          81456,
+          81457
+        ],
+        "flanks": [
+          44160,
+          43694,
+          43696,
+          43702,
+          43703,
+          45710,
+          44161,
+          44166,
+          81443,
+          81444,
+          81440,
+          205801,
+          81446,
+          81447,
+          81448
+        ]
+      }
+    }
+  },
+  "party": {
+    "comp": "warrior-prot,priest-holy,mage-fire,rogue-combat,shaman-enh",
+    "level": 45,
+    "start": [
+      1574.2,
+      859.527,
+      8.892,
+      -0.056
+    ],
+    "react": "fast",
+    "seedTarget": false
+  },
+  "settings": {
+    "PullSetting": 2
+  },
+  "goal": {
+    "kill": "pack:bend",
+    "timeoutS": 55
+  },
+  "expect": {
+    "oracles": {
+      "O2": "pass",
+      "O10": "pass"
+    }
+  },
+  "combatStart": {
+    "party": [
+      [
+        1607.01,
+        857.05,
+        12.04,
+        0.981
+      ],
+      [
+        1613.8145,
+        862.1768,
+        10.27144,
+        3.677
+      ],
+      [
+        1603,
+        865.75,
+        8.94,
+        5.102
+      ],
+      [
+        1607.18,
+        860.3,
+        10.39,
+        0.194
+      ],
+      [
+        1607.86,
+        860.2,
+        10.51,
+        0.234
+      ]
+    ],
+    "healthPct": [
+      93.47649,
+      100,
+      100,
+      100,
+      100
+    ],
+    "manaPct": [
+      100,
+      100,
+      67.82992,
+      100,
+      66.67618
+    ],
+    "engaged": [
+      {
+        "spawn": 42627,
+        "pos": [
+          1606.3,
+          857.721,
+          11.6019,
+          5.53
+        ],
+        "healthPct": 8,
+        "threat": [
+          500,
+          25,
+          125,
+          100,
+          75
+        ]
+      }
+    ],
+    "idle": [
+      43704
+    ],
+    "approach": [
+      {
+        "slot": 1,
+        "durationMs": 1100,
+        "path": [
+          [
+            1618.1254,
+            864.7098,
+            9.813212
+          ]
+        ]
+      }
+    ]
+  }
+}

@@ -161,6 +161,7 @@ namespace DcLab
         inline constexpr char const* CombatOn = "combatOn";    // a=unit, b=victim
         inline constexpr char const* CombatOff = "combatOff";  // a=unit
         inline constexpr char const* FirstDmg = "firstDmg";    // a=attacker, b=victim, v=amount
+        inline constexpr char const* CombatStartLead = "combatStartLead";  // a=tank, b=mob, v=release delay ms
         inline constexpr char const* Death = "death";          // a=unit, b=killer
         inline constexpr char const* Inject = "inject";        // s=description
         inline constexpr char const* Note = "note";            // s=free text
