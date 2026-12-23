@@ -10,6 +10,7 @@
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "Timer.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFollowerContactGate.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include <algorithm>
@@ -397,6 +398,7 @@ struct DcApproachState
     ObjectGuid assistRefusedTarget;
     uint32 assistRefusedSince = 0;
     DcGiveUpList assistGivenUp;
+    DcFollowerContactGate::Episode followerContact;
 
     bool AssistGivenUp(ObjectGuid guid, uint32 nowMs) const
     {
@@ -422,6 +424,7 @@ struct DcApproachState
     void OnBossChange(uint32 newEntry)
     {
         lastTargetEntry     = newEntry;
+        followerContact.Reset();
         stuckCount          = 0;
         routeGlideWatch.Reset();
         doorWalkInWatch.Reset();

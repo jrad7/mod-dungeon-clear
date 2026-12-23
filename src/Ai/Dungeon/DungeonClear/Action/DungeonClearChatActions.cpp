@@ -356,7 +356,14 @@ bool DcOnAction::Execute(Event event)
             if (!member || member == bot || member->GetMap() != bot->GetMap())
                 continue;
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-            if (!memberAI || !DcRun::Of(memberAI).enabled)
+            if (!memberAI)
+                continue;
+            // A new run cannot inherit a follower's loot holds or skips,
+            // even when no follower action ran between dc off and dc on.
+            auto* memberContext = memberAI->GetAiObjectContext();
+            memberContext->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().followerContact.Reset();
+            memberContext->GetValue<std::map<ObjectGuid, uint32>&>(DcKey::LootSkip)->Get().clear();
+            if (!DcRun::Of(memberAI).enabled)
                 continue;
             DcRun::Of(context).runWing = DcRun::Of(memberAI).runWing;
             DcActionShared::DisableDungeonClear(memberAI, "Dungeon clear moved to " + bot->GetName() + ".");

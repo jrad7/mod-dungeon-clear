@@ -4,6 +4,7 @@
  */
 
 #include "DungeonClearActions.h"
+#include "Ai/Dungeon/DungeonClear/DungeonClearActionContext.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,15 +17,19 @@
 #include <utility>
 #include <vector>
 
+#include "CellImpl.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFormation.h"
 #include "GameObject.h"
 #include "Group.h"
 #include "Log.h"
+#include "LootObjectStack.h"
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
+#include "MovementActions.h"
+#include "MoveSpline.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -36,6 +41,7 @@
 #include "SmartEnum.h"
 #include "Spell.h"
 #include "SpellMgr.h"
+#include "World.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
@@ -55,6 +61,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcDoorPolicy.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcLootPolicy.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
@@ -78,6 +85,229 @@
 #include "Util/DcPlayerbotsConfig.h"
 
 using namespace DcActionShared;
+
+namespace
+{
+    G3D::Vector3 ContactPosition(WorldObject const* obj)
+    {
+        return {obj->GetPositionX(), obj->GetPositionY(), obj->GetPositionZ()};
+    }
+
+    struct FollowerContactHostiles
+    {
+        Player* follower;
+        G3D::Vector3 tank;
+        std::span<G3D::Vector3 const> path;
+        float margin;
+        float curvePadding;
+        G3D::Vector3 low;
+        G3D::Vector3 high;
+        Creature const* blocker = nullptr;
+
+        void Visit(CreatureMapType& creatures)
+        {
+            if (blocker)
+                return;
+            for (auto const& ref : creatures)
+            {
+                Creature const* creature = ref.GetSource();
+                if (!creature->IsAlive() || !creature->InSamePhase(follower))
+                    continue;
+                if (!DcFollowerContactGate::CanNotice({
+                    .aggressive = creature->HasReactState(REACT_AGGRESSIVE),
+                    .engaged = creature->IsInCombat() || creature->IsEngaged(),
+                    .evading = creature->IsInEvadeMode(),
+                    .trigger = creature->IsTrigger(),
+                    .totem = creature->IsTotem(),
+                    .critter = creature->IsCritter(),
+                    .civilian = creature->IsCivilian(),
+                    .neutral = creature->IsNeutralToAll(),
+                    .immune = creature->IsImmuneToPC(),
+                    .nonAttackable = creature->IsCombatDisallowed() ||
+                        creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)}))
+                    continue;
+
+                float const aggro = creature->GetAggroRange(follower) + creature->m_CombatDistance;
+                if (aggro <= 0.0f)
+                    continue;
+                float const padded = aggro + margin + curvePadding;
+                auto const position = ContactPosition(creature);
+                if (position.x < low.x - padded || position.x > high.x + padded ||
+                    position.y < low.y - padded || position.y > high.y + padded)
+                    continue;
+                float const zBand = creature->CanFly() ? std::numeric_limits<float>::infinity() :
+                    CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance +
+                    creature->GetObjectSize() + follower->GetObjectSize();
+                if (DcFollowerContactGate::EntersAhead(tank, path, position, aggro + margin, zBand, curvePadding) &&
+                    !DcEngageGeometry::IsDisplayedDead(creature) && creature->IsHostileTo(follower))
+                {
+                    blocker = creature;
+                    return;
+                }
+            }
+        }
+
+        template <typename T>
+        void Visit(GridRefMgr<T>&) {}
+    };
+
+    Creature const* FollowerLootBlocker(Player* follower, Player* tank, Movement::MoveSpline const& move)
+    {
+        auto const& spline = move._Spline();
+        std::span<G3D::Vector3 const> path(&spline.getPoint(spline.first()), spline.last() - spline.first() + 1);
+        // Bound Catmull-Rom deviation from the tested chord with the two
+        // adjacent secant differences times max(t(1-t)/2).
+        float curvePadding = 0.0f;
+        if (spline.mode() == Movement::SplineBase::ModeCatmullrom)
+            for (int i = spline.first(); i < spline.last(); ++i)
+            {
+                auto const left = spline.getPoint(i) - spline.getPoint(i - 1);
+                auto const chord = spline.getPoint(i + 1) - spline.getPoint(i);
+                auto const right = spline.getPoint(i + 2) - spline.getPoint(i + 1);
+                curvePadding = std::max(curvePadding, 0.125f * std::max(
+                    (left - chord).length(), (right - chord).length()));
+            }
+
+        Map* map = follower->GetMap();
+        float const margin = DcSettings::GetFloat(follower, "AggroRangeMargin");
+        // Aggro-sized search, with room for ordinary ranged-mob combat
+        // distance. The per-creature check below uses its actual distance.
+        constexpr float rangedAllowance = 45.0f;
+        float const halo = MAX_AGGRO_RADIUS * sWorld->getRate(RATE_CREATURE_AGGRO) +
+            rangedAllowance + margin + curvePadding;
+        auto low = path.front(), high = low;
+        for (auto const& point : path)
+        {
+            low.x = std::min(low.x, point.x);
+            low.y = std::min(low.y, point.y);
+            high.x = std::max(high.x, point.x);
+            high.y = std::max(high.y, point.y);
+        }
+        auto const first = Acore::ComputeCellCoord(high.x + halo, high.y + halo).normalize();
+        auto const last = Acore::ComputeCellCoord(low.x - halo, low.y - halo).normalize();
+        FollowerContactHostiles query{follower, ContactPosition(tank), path, margin, curvePadding, low, high};
+        TypeContainerVisitor<FollowerContactHostiles, GridTypeMapContainer> visitor(query);
+        for (uint32 x = first.x_coord; x <= last.x_coord && !query.blocker; ++x)
+            for (uint32 y = first.y_coord; y <= last.y_coord && !query.blocker; ++y)
+                map->Visit(Cell(CellCoord(x, y)), visitor);
+        return query.blocker;
+    }
+
+    class ContactCheckedLootAction : public MovementAction
+    {
+    public:
+        explicit ContactCheckedLootAction(PlayerbotAI* ai) : MovementAction(ai, "move to loot") {}
+
+        bool Execute(Event event) override
+        {
+            using namespace DcFollowerContactGate;
+            if (!bot->GetMap()->IsNonRaidDungeon() || bot->IsFlying() || bot->GetVehicle() || bot->GetTransport() ||
+                bot->isSwimming() || bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE)
+                return MoveStock(event);
+            Player* tank = DcLeaderSignal::FindLeaderTank(bot);
+            if (!tank || tank == bot || !tank->IsAlive() || !bot->IsInMap(tank))
+                return MoveStock(event);
+            auto* tankAI = GET_PLAYERBOT_AI(tank);
+            if (!tankAI)
+                return MoveStock(event);
+
+            auto* tankContext = tankAI->GetAiObjectContext();
+            auto const& run = DcRun::Of(tankContext);
+            auto& episode = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().followerContact;
+            if (!run.enabled || run.paused || !DcSettings::GetBool(bot, "GuardFollowerLoot"))
+            {
+                episode.Reset();
+                return MoveStock(event);
+            }
+            if (!GuardsLootTarget(context->GetValue<LootObject>(DcKey::Stock::LootTarget)->Get().guid))
+                return MoveStock(event);
+
+            auto const& pull = tankContext->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+            bool const tagging = pull.phase == DcPullPhase::Forming || pull.phase == DcPullPhase::Advancing;
+            ObjectGuid const tagTarget = tagging ? pull.pullTarget : ObjectGuid::Empty;
+            bool const contact = tank->IsInCombat() &&
+                (tagTarget.IsEmpty() || tank->GetCombatManager().IsInCombatWith(tagTarget));
+            if (contact)
+            {
+                episode.Reset();
+                return MoveStock(event);
+            }
+
+            // The tag owns the budget when one exists. Without a planner
+            // verdict, use the target selected by ordinary direct engagement.
+            ObjectGuid directTarget;
+            if (tagTarget.IsEmpty() && pull.decisionTarget.IsEmpty())
+                directTarget = tankContext->GetValue<ObjectGuid>(DcKey::EngageTrashTarget)->Get();
+            auto const pack = Pack::ForApproach(tank->GetGUID().GetRawValue(), tagTarget.GetRawValue(),
+                pull.decisionTarget.GetRawValue(), directTarget.GetRawValue(), bot->GetInstanceId());
+            uint32 const now = getMSTime();
+            uint32 const lootYieldStart =
+                tankContext->GetValue<DcApproachState&>(DcKey::ApproachState)->Get().lootYieldStartMs;
+            // The advance rung owns this timer; an unexpired timer while the
+            // tank is stationary is a yield signal, not its current action.
+            bool const lootYieldOpen = !tagging && !tank->isMoving() && lootYieldStart != 0 &&
+                now - lootYieldStart < DC_LOOT_YIELD_TIMEOUT_MS;
+            if (episode.RetryDeferred(pack, now, lootYieldOpen))
+                return false;
+
+            uint32 const oldMove = bot->movespline->GetId();
+            bool const moved = MoveStock(event);
+            auto const& spline = *bot->movespline;
+            if (spline.GetId() == oldMove || spline.Finalized() || spline.onTransport)
+                return moved;
+
+            // The stock action computes the loot offset, Z snap and path.
+            // Cancel an exposed proposal before a map update can advance it.
+            auto const* blocker = FollowerLootBlocker(bot, tank, spline);
+            if (!blocker)
+                return moved;
+
+            uint32 const evaluatedAt = getMSTime();
+            auto const decision = episode.EvaluateExposure(pack, evaluatedAt, lootYieldOpen);
+            bot->StopMoving();
+            bot->GetMotionMaster()->Clear(false);
+            DcMovement::ReleaseMoveLock(bot);
+            stock.reset();
+            ResetDuration();
+
+            auto const* reason = decision == Decision::Hold ? "hold" :
+                decision == Decision::SkipTimeout ? "skip (timeout)" : "skip (loot-yield timer active)";
+            uint32 const elapsed = decision == Decision::SkipTankYield ? evaluatedAt - lootYieldStart :
+                episode.ElapsedMs(evaluatedAt);
+            DC_PULL_TRACE("[DC:{}] follower loot contact: {} move to loot, blocker {} {}, timer {}ms",
+                          bot->GetName(), reason, blocker->GetEntry(), blocker->GetGUID().ToString(), elapsed);
+            if (decision != Decision::Hold)
+            {
+                // The tank cannot make contact while waiting for this corpse,
+                // and expiration must not send the follower into the same path.
+                DcLootPolicy::GiveUpCurrentLoot(botAI, DC_LOOT_GIVEUP_TTL_MS);
+                DcLootPolicy::StripSkippedLoot(botAI);
+            }
+            return false;
+        }
+
+    private:
+        bool MoveStock(Event const& event)
+        {
+            if (!stock)
+                stock.emplace(botAI);
+            stock->SetReaction(IsReaction());
+            stock->ResetDuration();
+            if (verbose)
+                stock->MakeVerbose();
+            bool const moved = stock->Execute(event);
+            SetDuration(stock->GetDuration());
+            return moved;
+        }
+
+        std::optional<MoveToLootAction> stock;
+    };
+}
+
+Action* DungeonClearActionContext::follower_move_to_loot(PlayerbotAI* ai)
+{
+    return new ContactCheckedLootAction(ai);
+}
 
 namespace
 {
