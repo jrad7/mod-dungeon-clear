@@ -305,7 +305,8 @@ TEST(DcStrandedRecoveryTest, CampAnchoredGateIsNotBorrowed)
 // sk-20261019-003633 (Emperor's throne room, three runs): a camp-anchored gate
 // held the tank on a member 29.6-40yd from the camp while it stood 14-23yd from
 // the tank, so the tank-only test never saw it. The camp test, with the camp's
-// own radius, does.
+// own radius, does. The gate now passes such a member; a stalled run still
+// gathers it.
 TEST(DcStrandedRecoveryTest, PastTheCampSpreadIsStrandedWhileNearTheTank)
 {
     Inputs in = StaleInputs();
@@ -322,9 +323,9 @@ TEST(DcStrandedRecoveryTest, PastTheCampSpreadIsStrandedWhileNearTheTank)
     EXPECT_EQ(r.strandedIdx[0], 2);
 }
 
-// The camp test is the gate's own test, nothing stricter: inside its spread of
-// the camp nobody is yanked, and a tank-anchored gate (no camp distance) never
-// takes the camp branch at all.
+// The camp test uses the gate's radius: inside its spread of the camp nobody is
+// yanked, and a tank-anchored gate (no camp distance) never takes the camp
+// branch at all.
 TEST(DcStrandedRecoveryTest, CampTestUsesOnlyTheCampsOwnRadius)
 {
     using DcStrandedDecision::IsStranded;

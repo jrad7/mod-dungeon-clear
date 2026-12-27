@@ -507,6 +507,15 @@ TEST_F(DungeonClearGroupTest, GroupSpreadAnchoredStaleCampTankGapScenario)
     EXPECT_TRUE(DcPartyState::IsPartyReady(player, 90.0f, 75.0f, 30.0f, &camp, 60.0f));
 }
 
+// 10. A member with the tank is set even from a camp further off than the
+// spread: stranded recovery lands members there.
+TEST_F(DungeonClearGroupTest, GroupWithTankPassesFromAFarCampScenario)
+{
+    Position const camp(-50.0f, 0.0f, 0.0f);
+    EXPECT_TRUE(DcPartyState::IsPartyReady(player, 90.0f, 75.0f, 30.0f, &camp, 60.0f));
+    EXPECT_EQ(DcPartyState::DescribePartyNotReady(player, 90.0f, 75.0f, 30.0f, &camp, 60.0f), "");
+}
+
 class DungeonClearStatusTest : public DungeonClearTestBase
 {
 protected:

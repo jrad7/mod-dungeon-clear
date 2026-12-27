@@ -113,17 +113,9 @@ namespace DcStrandedDecision
     //
     // Two origins, each with its OWN radius — never one origin's distance against
     // the other's radius (see RescueSpread). Past maxSpread of the tank is the
-    // original test. Past gateSpread of the CAMP is the camp-anchored gate's own
-    // test, mirrored: in pull mode the advance gate holds the tank until every
-    // member is within its spread of the camp, so a member out past that but still
-    // inside maxSpread of the tank failed the gate forever while this rescue read
-    // it as in range. Live (sk-20261019-003633, Emperor's throne room, three runs):
-    // the camp 14yd from the tank — far too close for the stale-camp fallback —
-    // and the member 29.6-40yd from it but 14-23yd from the tank, its walk back to
-    // the camp refused (no route off a balcony) or latched RAN AWAY; the tank held
-    // "Waiting on Zesh (out of range)" until the 900s watchdog. The teleport lands
-    // the member at the tank, which a live camp keeps within its standoff of the
-    // camp, and Recover then re-anchors the camp onto walked ground.
+    // original test. A member past gateSpread of the CAMP but with the tank passes
+    // the gate (OutOfPullRange); in a run stalled for a minute it is still gathered,
+    // and Recover re-anchors the camp onto walked ground.
     inline bool IsStranded(float distToTank, float distToGate, float maxSpread, float gateSpread)
     {
         if (distToTank > maxSpread)

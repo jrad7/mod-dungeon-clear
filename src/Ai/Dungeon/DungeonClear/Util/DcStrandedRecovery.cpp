@@ -113,9 +113,9 @@ namespace
     // again by Recover; both go through this one body so they can never disagree
     // about who is stranded.
     //
-    // A CAMP-anchored gate adds its own origin and radius alongside: the member
-    // the gate is waiting on is the one past its spread of the camp, wherever the
-    // tank stands (DcStrandedDecision::IsStranded).
+    // A CAMP-anchored gate adds its own origin and radius alongside: in a stalled
+    // run a member past its spread of the camp is gathered too, also when it
+    // stands with the tank (DcStrandedDecision::IsStranded).
     struct RescueBounds
     {
         float maxSpread = 0.0f;             // past this from the tank: stranded

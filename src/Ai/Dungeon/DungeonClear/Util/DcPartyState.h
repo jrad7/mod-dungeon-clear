@@ -36,7 +36,8 @@ public:
     //  - every living mana-using party member has mana% >= minMpPct,
     //  - every living member is within maxSpread yards of the bot — or of
     //    *spreadAnchor when given (pull mode measures against the camp the party
-    //    is held at, since it is not allowed to stand near the tank there),
+    //    is held at, since it is not allowed to stand near the tank there); a
+    //    member within maxSpread of the bot counts either way (OutOfPullRange),
     //  - and, when maxTankGap > 0, every living member is ALSO within maxTankGap
     //    yards of the bot itself. Absolute backstop for the anchored case: a camp
     //    gone stale right where the party stands satisfies the anchored spread
@@ -65,8 +66,9 @@ public:
     // trigger never fires, so the camp never advances, so the party never gets
     // any closer — tank and party wait on each other forever. "Caught up" in
     // pull mode means "set at the camp they were told to hold", so the spread is
-    // anchored there. The anchor points into the bot's pull-context value
-    // (stable storage); treat it as valid for the current tick only.
+    // anchored there; a member with the tank passes too (OutOfPullRange). The
+    // anchor points into the bot's pull-context value (stable storage); treat
+    // it as valid for the current tick only.
     // maxTankGap is the camp-anchored backstop described on IsPartyReady: set
     // (> 0) only alongside the camp anchor, to PartyMaxSpread + the largest
     // standoff a live camp may legitimately sit behind the tank
