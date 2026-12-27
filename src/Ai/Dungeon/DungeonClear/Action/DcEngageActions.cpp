@@ -1945,6 +1945,13 @@ bool DungeonClearEngageActionBase::DriveChainStep(DungeonEvent const& ev, EventS
                 st.stepIndex = prog.stepIndex;
                 return true;
             }
+            if (DcPartyWideChain::RejoinSwimLeg(bot, ev, st, prog.stepIndex))
+            {
+                prog.attempts = 0;
+                prog.stepStartMs = now;
+                prog.progressMs = now;
+                return true;
+            }
             StallDungeonClear(botAI,
                               step.swim ? "Tried to swim the passage but got stuck underwater. "
                                           "Use 'dc skip' to move on."

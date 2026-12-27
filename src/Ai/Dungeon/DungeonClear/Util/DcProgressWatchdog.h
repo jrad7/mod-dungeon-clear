@@ -42,6 +42,7 @@ struct DcProgressWatchdog
     std::uint32_t stuckTicks     = 0;      // consecutive no-progress ticks
     float         bestDist       = -1.0f;  // closest approach to the active target (<0 = unset)
     std::uint32_t lastProgressMs = 0;      // wall-clock of the last progress (time-budget sites)
+    std::uint32_t lastStepMs     = 0;      // wall-clock of the last sample, for sites that can lapse
 
     void Reset() { *this = DcProgressWatchdog{}; }
 

@@ -40,6 +40,7 @@ namespace DcRawPathDrive
         float offLegMax = 50.0f;        // further than this from the current point => OffLeg
         float minClose = 0.5f;          // TickClosing's progress epsilon
         std::uint32_t stuckMs = 6000;   // no progress for this long => Wedged
+        std::uint32_t lapseMs = 5000;   // not stepped for this long => the watch starts over
     };
 
     struct Decision
@@ -47,6 +48,32 @@ namespace DcRawPathDrive
         Verdict verdict = Verdict::Issue;
         std::uint32_t cursor = 0;       // the (possibly advanced) cursor to drive from
     };
+
+    // Nobody drove the leg for a while (a fight, another action took the ticks).
+    // That time says nothing about whether the bot is wedged.
+    inline bool Lapsed(DcProgressWatchdog const& watch, std::uint32_t nowMs, Params const& p = Params())
+    {
+        return watch.lastStepMs != 0 && nowMs - watch.lastStepMs > p.lapseMs;
+    }
+
+    enum class Rejoin : std::uint8_t
+    {
+        FarEnd,    // head for the last point from where the bot is
+        Restart,   // go back to the approach point and swim the whole leg
+        GiveUp,    // tried `maxRejoins` times already
+    };
+
+    // A bot that left its leg (chased a mob, or wedged) picks it up again.
+    inline Rejoin PlanRejoin(G3D::Vector3 const& pos, G3D::Vector3 const& approach, G3D::Vector3 const& end,
+                             std::uint32_t rejoins, std::uint32_t maxRejoins, Params const& p = Params())
+    {
+        if (rejoins >= maxRejoins)
+            return Rejoin::GiveUp;
+        float const toEnd = (pos - end).length();
+        if (toEnd <= p.offLegMax && toEnd < (pos - approach).length())
+            return Rejoin::FarEnd;
+        return Rejoin::Restart;
+    }
 
     // `cursor` indexes the next point to reach; `watch` is the leg's closing-
     // distance watchdog (re-armed here whenever the cursor advances, so each
@@ -85,8 +112,9 @@ namespace DcRawPathDrive
                 break;
             }
         d.cursor = cursor;
-        if (cursor != before)
+        if (cursor != before || Lapsed(watch, nowMs, p))
             watch.Reset();  // a fresh point, a fresh budget
+        watch.lastStepMs = nowMs;
 
         float const distToPoint = (pos - pts[cursor]).length();
         if (distToPoint > p.offLegMax)

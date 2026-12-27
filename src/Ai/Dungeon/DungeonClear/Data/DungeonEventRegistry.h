@@ -196,10 +196,11 @@ enum class EventStepKind : uint8
                              // spline, exactly as DropInHole); RunStep is the pure
                              // completion gate. A watchdog re-issues the spline from
                              // the cursor after 6s without 3D progress, and a second
-                             // wedge stalls the run (swim) or hands the bot to the
-                             // event's fall handler (stones). Anchored+Persistent
-                             // only: the leg is one-way and a rewind would re-run
-                             // the MoveTo toward a start the bot can no longer reach.
+                             // wedge ends the leg: a swim is picked up again
+                             // (RejoinSwimLeg) before the run stalls, stones go to
+                             // the event's fall handler. Anchored+Persistent only:
+                             // the leg is one-way and a rewind would re-run the
+                             // MoveTo toward a start the bot may no longer reach.
     EnsureWaterBreathing,    // GATE: every BOT in the party carries a water-breathing
                              // aura (SPELL_AURA_WATER_BREATHING — what the core's
                              // HandleDrowning checks). The leader provisions it per

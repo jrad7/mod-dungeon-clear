@@ -36,9 +36,13 @@ namespace
     // A launched Jump that has neither landed nor is still moving after this
     // long is re-issued (the arc ended short, or the bot slid off its target).
     constexpr uint32 DC_CHAIN_JUMP_RETRY_MS = 4000;
-    // Wedges per step before the step is given up (the swim stall / the fall
-    // handler for a chain with a fall volume).
+    // Wedges per step before the step is given up (the leader picks a swim leg up
+    // again before it stalls / the fall handler for a chain with a fall volume).
     constexpr uint32 DC_CHAIN_MAX_WEDGES = 2;
+    // Times the leader picks a swim leg up again before it stalls the run.
+    constexpr uint32 DC_CHAIN_MAX_REJOINS = 3;
+    // A walk back to a swim leg's start that gets no closer for this long stalls.
+    constexpr uint32 DC_CHAIN_WALK_BACK_STUCK_MS = 10000;
 
     DcRawPathDrive::Params PathParams(EventStep const& step)
     {
@@ -113,11 +117,26 @@ namespace
         return bot->GetExactDist(x, y, z) <= radius;
     }
 
-    DcPartyWideChain::StepOutcome DriveMoveTo(Player* bot, EventStep const& step)
+    // `walkBack`: the chain's state when this is a MoveTo step, to bound it.
+    DcPartyWideChain::StepOutcome DriveMoveTo(Player* bot, EventStep const& step,
+                                              DcChainState* walkBack = nullptr, uint32 now = 0)
     {
         float const radius = step.radius > 0.0f ? step.radius : DC_CHAIN_MOVE_RADIUS;
         if (Within(bot, step.x, step.y, step.z, radius))
             return DcPartyWideChain::StepOutcome::Done;
+        // MovePoint towards an unlinked part of the mesh repeats for ever, and
+        // the walk back to a swim leg has no step timeout.
+        if (walkBack && walkBack->rejoins)
+        {
+            DcProgressWatchdog& watch = walkBack->watch;
+            if (DcRawPathDrive::Lapsed(watch, now))
+                watch.Reset();
+            watch.lastStepMs = now;
+            watch.TickClosing(bot->GetExactDist(step.x, step.y, step.z), DcRawPathDrive::Params().minClose,
+                              now);
+            if (now - watch.lastProgressMs > DC_CHAIN_WALK_BACK_STUCK_MS)
+                return DcPartyWideChain::StepOutcome::Stalled;
+        }
         if (!bot->isMoving())
         {
             DcMovement::ClearMovementWait(bot);
@@ -152,6 +171,7 @@ namespace
                 LOG_INFO("playerbots.dungeonclear",
                          "[DC:{}] chain '{}': {:.0f}yd off the authored polyline at point {} -> abandoning",
                          bot->GetName(), ev.name, (pos - step.path[st.cursor]).length(), st.cursor);
+                st.legLost = true;
                 return DcPartyWideChain::StepOutcome::Stalled;
             case Verdict::Wedged:
                 ++st.wedges;
@@ -161,7 +181,10 @@ namespace
                          bot->GetName(), ev.name, st.cursor, st.wedges, DC_CHAIN_MAX_WEDGES,
                          st.wedges >= DC_CHAIN_MAX_WEDGES ? "giving up" : "re-issuing the spline");
                 if (st.wedges >= DC_CHAIN_MAX_WEDGES)
+                {
+                    st.legLost = true;
                     return DcPartyWideChain::StepOutcome::Stalled;
+                }
                 DcMovement::ResolveEscortConflict(bot);
                 [[fallthrough]];
             case Verdict::Issue:
@@ -296,6 +319,40 @@ bool DcPartyWideChain::HandleAsFall(Player* bot, DungeonEvent const& ev, DcChain
     return bot && HandleFall(bot, ev, st, stepIndex, getMSTime(), /*force*/ true);
 }
 
+bool DcPartyWideChain::RejoinSwimLeg(Player* bot, DungeonEvent const& ev, DcChainState& st, uint32& stepIndex)
+{
+    if (!bot || !st.legLost || stepIndex == 0 || stepIndex >= ev.steps.size())
+        return false;
+    EventStep const& leg = ev.steps[stepIndex];
+    EventStep const& approach = ev.steps[stepIndex - 1];
+    if (leg.kind != EventStepKind::RawPath || !leg.swim || leg.path.empty() ||
+        approach.kind != EventStepKind::MoveTo)
+        return false;
+
+    G3D::Vector3 const pos(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    DcRawPathDrive::Rejoin const plan = DcRawPathDrive::PlanRejoin(
+        pos, G3D::Vector3(approach.x, approach.y, approach.z), leg.path.back(), st.rejoins,
+        DC_CHAIN_MAX_REJOINS);
+    if (plan == DcRawPathDrive::Rejoin::GiveUp)
+        return false;
+
+    ++st.rejoins;
+    bool const farEnd = plan == DcRawPathDrive::Rejoin::FarEnd;
+    LOG_INFO("playerbots.dungeonclear",
+             "[DC:{}] chain '{}': picking the swim up again from ({:.1f},{:.1f},{:.1f}) -> {} "
+             "(try {} of {})",
+             bot->GetName(), ev.name, pos.x, pos.y, pos.z, farEnd ? "the far end" : "back to the start",
+             st.rejoins, DC_CHAIN_MAX_REJOINS);
+    DcMovement::ResolveEscortConflict(bot);
+    if (!farEnd)
+        --stepIndex;
+    st.stepIndex = stepIndex;
+    st.BeginStep(getMSTime());
+    if (farEnd)
+        st.cursor = static_cast<uint32>(leg.path.size() - 1);
+    return true;
+}
+
 DcChainState* DcPartyWideChain::StateOf(Player* bot)
 {
     PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
@@ -325,7 +382,7 @@ DcPartyWideChain::StepOutcome DcPartyWideChain::DriveStep(Player* bot, Playerbot
     switch (step.kind)
     {
         case EventStepKind::MoveTo:
-            return DriveMoveTo(bot, step);
+            return DriveMoveTo(bot, step, &st, now);
         case EventStepKind::RawPath:
             return DriveRawPath(bot, botAI, ev, step, st, now);
         case EventStepKind::Jump:

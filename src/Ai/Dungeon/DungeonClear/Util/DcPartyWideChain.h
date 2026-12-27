@@ -48,6 +48,8 @@ struct DcChainState
     DcProgressWatchdog watch;
     uint32 wedges{0};
     uint32 jumpIssuedMs{0};
+    uint32 rejoins{0};        // times a swim leg was picked up again, over the whole chain
+    bool   legLost{false};    // the leg failed by distance or wedges, not by a refused spline
 
     // Fall handling + the leader's straggler clock.
     uint32 falls{0};
@@ -61,6 +63,7 @@ struct DcChainState
         watch.Reset();
         wedges = 0;
         jumpIssuedMs = 0;
+        legLost = false;
     }
 
     void Reset()
@@ -151,8 +154,9 @@ namespace DcPartyWideChain
         Done,      // this step is complete — advance
         Fell,      // the bot is in the event's fall volume (already handled:
                    // teleported + rewound, or finalised) — keep driving
-        Stalled,   // wedged twice / off-leg — the caller decides (leader stalls
-                   // the run, a follower hands itself to the straggler net)
+        Stalled,   // wedged twice / off-leg / a stuck walk back — the caller
+                   // decides (leader picks a swim leg up again or stalls the
+                   // run, a follower hands itself to the straggler net)
     };
 
     // A verified crossing owns its ticks before the event executor runs.
@@ -215,6 +219,11 @@ namespace DcPartyWideChain
     // retry / finalise ladder is the right escalation — a stall would park the
     // whole run on a rock. No-op (false) when the event has no fall volume.
     bool HandleAsFall(Player* bot, DungeonEvent const& ev, DcChainState& st, uint32 stepIndex);
+
+    // The leader's swim leg stalled with no fall volume, usually because a fight
+    // pulled it away. Rewinds to the approach MoveTo (moving `stepIndex`) or, near
+    // the far end, swims on. False when there is nothing left to try.
+    bool RejoinSwimLeg(Player* bot, DungeonEvent const& ev, DcChainState& st, uint32& stepIndex);
 }
 
 #endif  // _PLAYERBOT_DCPARTYWIDECHAIN_H

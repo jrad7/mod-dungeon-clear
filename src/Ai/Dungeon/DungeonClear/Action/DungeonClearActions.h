@@ -232,7 +232,8 @@ protected:
     // reports Done, so the caller falls through to Drive and RunStep's gate — the
     // straggler wait on the last movement step — latches it. A fall (the event's
     // fall volume) rewinds `prog` to step 0 after the handler's teleport; a double
-    // wedge on a chain without a fall volume stalls the run for `dc skip`.
+    // wedge on a chain without a fall volume stalls the run for `dc skip`, after a
+    // swim leg has been picked up again three times (RejoinSwimLeg).
     bool DriveChainStep(DungeonEvent const& ev, EventStep const& step, DungeonEventProgress& prog);
 
     // Drive a UseItemOnGO step's APPROACH (Old Hillsbrad's barrels, one inside each
