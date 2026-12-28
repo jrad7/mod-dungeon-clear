@@ -859,7 +859,9 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
     // camped too long), then step ASIDE (return false, don't pull back to camp)
     // while a takeable corpse is in progress, bounded by a commit timeout. Skip
     // entirely while the tank is tagging (passive) — the party must stay pinned.
-    if (!passive)
+    // Skip it in a scripted camp fight too: the first corpse would release the party
+    // from the leash and lead it to the rest of the pack, which is still alive.
+    if (!passive && !DcLeaderSignal::IsLeaderScriptedCampFight(bot))
     {
         DcLootPolicy::StripSkippedLoot(botAI);
         DcLootPolicy::MaybeSkipUnworthyLoot(botAI);
