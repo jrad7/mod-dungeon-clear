@@ -6,6 +6,8 @@
 #ifndef _PLAYERBOT_DCBOSSORDERING_H
 #define _PLAYERBOT_DCBOSSORDERING_H
 
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -22,6 +24,30 @@
 // sticky-order lookup) stays in NextDungeonBossValue::Calculate.
 namespace DcBossOrdering
 {
+    // The furthest order key up to which every boss is done; nullopt when the first one still stands. A boss killed
+    // out of order does not count while an earlier one lives.
+    template <class Done>
+    std::optional<uint32> ProgressFloor(std::vector<DungeonBossInfo> const& bosses, Done const& done)
+    {
+        uint32 standing = std::numeric_limits<uint32>::max();
+        for (DungeonBossInfo const& info : bosses)
+            if (info.kind == DungeonAnchorKind::Boss && !info.skipByDesign && !done(info))
+                standing = std::min(standing, BossOrderKey(info));
+
+        std::optional<uint32> floor;
+        for (DungeonBossInfo const& info : bosses)
+            if (info.kind == DungeonAnchorKind::Boss && !info.skipByDesign && BossOrderKey(info) < standing)
+                floor = std::max(floor.value_or(0u), BossOrderKey(info));
+        return floor;
+    }
+
+    // An objective the party is past: its roster opted it in and it sorts no later than a boss already done.
+    inline bool IsPassedObjective(DungeonBossInfo const& info, std::optional<uint32> floor)
+    {
+        return floor && info.passedWithBoss && info.kind == DungeonAnchorKind::Objective &&
+               BossOrderKey(info) <= *floor;
+    }
+
     // From the encounter-ordered candidate list, pick the boss to head toward.
     // `stickyEntry` is the boss chosen on the previous computation;
     // `stickyEncounterIndex` is its order key (BossOrderKey) when `haveStickyIndex`
@@ -67,7 +93,8 @@ namespace DcBossOrdering
     inline std::optional<DungeonBossInfo> PickTarget(std::vector<DungeonBossInfo> const& cands,
                                                      uint32 stickyEntry,
                                                      uint32 stickyEncounterIndex,
-                                                     bool haveStickyIndex)
+                                                     bool haveStickyIndex,
+                                                     std::optional<uint32> floor = std::nullopt)
     {
         if (cands.empty())
             return std::nullopt;
@@ -95,6 +122,12 @@ namespace DcBossOrdering
                 if (BossOrderKey(info) > stickyEncounterIndex)
                     return info;
         }
+
+        // A fresh selection starts past the objectives behind the party. They stay candidates.
+        if (!haveStickyIndex)
+            for (DungeonBossInfo const& info : cands)
+                if (!IsPassedObjective(info, floor))
+                    return info;
 
         // Fresh selection (no prior commit) or wrap-around (nothing ahead):
         // lowest-index survivor.

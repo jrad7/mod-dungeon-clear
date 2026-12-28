@@ -4,6 +4,8 @@
  */
 
 #include "DcTargeting.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcAnchorDone.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 
 #include "DungeonClearUtil.h"   // DcEngageGeometry:: cross-unit calls + DC_PULL_* macros
@@ -1248,6 +1250,35 @@ bool DcTargeting::ResetCompletionLatchesForNewInstance(Player* bot, AiObjectCont
     DcRun::Of(context).selectedBossEntry = 0u;
     context->GetValue<uint32>(DcKey::RunInstance)->Set(instanceId);
     return true;
+}
+std::optional<uint32> DcTargeting::ProgressFloor(Player* bot, std::vector<DungeonBossInfo> const& bosses)
+{
+    InstanceScript* inst = GetInstanceScript(bot);
+    uint32 const mask = inst ? inst->GetCompletedEncounterMask() : 0u;
+    return DcBossOrdering::ProgressFloor(bosses, [inst, mask](DungeonBossInfo const& info)
+    {
+        return (info.encounterIndex < 32 && (mask & (1u << info.encounterIndex))) ||
+               DcAnchorDoneByInstanceScript(info, inst);
+    });
+}
+void DcTargeting::ForgetPassedCommit(Player* bot, AiObjectContext* context)
+{
+    if (!bot || !context)
+        return;
+    std::vector<DungeonBossInfo> const bosses =
+        context->GetValue<std::vector<DungeonBossInfo>>(DcKey::DungeonBosses)->Get();
+    std::optional<uint32> const floor = ProgressFloor(bot, bosses);
+    auto const passed = [floor](DungeonBossInfo const& info)
+    { return DcBossOrdering::IsPassedObjective(info, floor); };
+    if (std::none_of(bosses.begin(), bosses.end(), passed))
+        return;
+    ResetCompletionLatchesForNewInstance(bot, context);
+    uint32 const committed = context->GetValue<uint32>(DcKey::StickyBoss)->Get();
+    for (DungeonBossInfo const& info : bosses)
+        if (info.entry == committed && passed(info))
+            context->GetValue<uint32>(DcKey::StickyBoss)->Set(0u);
+    // The cached pick may predate this `dc on`.
+    context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
 }
 bool DcTargeting::IsRoomClearActive(Player* bot, AiObjectContext* ctx)
 {

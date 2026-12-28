@@ -650,6 +650,9 @@ void RegisterBlackrockSpireRoster(std::vector<BossRosterPatch>& t)
                       STADIUM_MUSTER_X, STADIUM_MUSTER_Y, STADIUM_MUSTER_Z, /*arriveRadius*/ 4.0f,
                       /*gateEntry*/ 0, /*hook*/ 0, EVENT_BLACKROCK_STADIUM),
     };
+    // Their doors stay open, and each has a boss row at its key that holds the start while that boss lives.
+    for (DungeonBossInfo& anchor : p.add)
+        anchor.passedWithBoss = anchor.kind == DungeonAnchorKind::Objective;
     t.push_back(std::move(p));
 }
 

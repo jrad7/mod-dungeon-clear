@@ -50,6 +50,10 @@ struct DungeonBossInfo
     // ObjectiveArriveRadius config default.
     float arriveRadius{0.0f};
 
+    // Objective only, opt-in by its roster: a new run passes it by once every boss up to its order key is dead. Only
+    // for one that stands for no boss of its own and that nothing later needs (DcBossOrdering::ProgressFloor).
+    bool passedWithBoss{false};
+
     // Objective only: optional creature whose presence (alive) also satisfies
     // the objective — e.g. the real boss has spawned as a result of the event.
     uint32 gateEntry{0};

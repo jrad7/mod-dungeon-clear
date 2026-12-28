@@ -269,8 +269,10 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
                 break;
             }
 
+    std::optional<uint32> const floor =
+        haveStickyIndex ? std::nullopt : DcTargeting::ProgressFloor(bot, bosses);
     std::optional<DungeonBossInfo> pick =
-        DcBossOrdering::PickTarget(cands, stickyEntry, stickyEncounterIndex, haveStickyIndex);
+        DcBossOrdering::PickTarget(cands, stickyEntry, stickyEncounterIndex, haveStickyIndex, floor);
 
     // A stall reason set by Advance always describes the boss it was heading to
     // ("Can't reach <boss>: not spawned", "Stuck near <boss>", …). The instant

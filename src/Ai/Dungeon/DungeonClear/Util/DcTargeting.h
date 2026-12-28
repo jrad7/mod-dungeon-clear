@@ -6,6 +6,7 @@
 #ifndef _DC_TARGETING_H
 #define _DC_TARGETING_H
 
+#include <optional>
 #include <vector>
 
 #include "ObjectGuid.h"
@@ -252,6 +253,11 @@ public:
     // the boss-list builder (drives the panel, runs on the addon's request even
     // while DC is off) — so whichever fires first clears the latch.
     static bool ResetCompletionLatchesForNewInstance(Player* bot, AiObjectContext* context);
+    // DcBossOrdering::ProgressFloor over the instance's kill mask and done states.
+    static std::optional<uint32> ProgressFloor(Player* bot, std::vector<DungeonBossInfo> const& bosses);
+    // For `dc on`: a committed target the party is already past (a status request can set one) is let go.
+    // Does nothing unless an objective is passed, so nothing in a dungeon whose roster opted none in.
+    static void ForgetPassedCommit(Player* bot, AiObjectContext* context);
 
     // --- Pull-back bosses (BossPullbackRegistry) --------------------------
 
