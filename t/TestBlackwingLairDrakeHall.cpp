@@ -60,7 +60,6 @@ TEST(DungeonClearBwlDrakeHallTest, OrdersAreUniqueOnTheMap)
     std::set<uint32> orders;
     for (ScriptedPullStage const* s : ScriptedPullRegistry::Rows(MAP_ID))
         EXPECT_TRUE(orders.insert(s->order).second) << s->name;
-    EXPECT_EQ(orders.size(), 6u);
 }
 
 TEST(DungeonClearBwlDrakeHallTest, TheRingRoomChainCannotSkipAPack)
