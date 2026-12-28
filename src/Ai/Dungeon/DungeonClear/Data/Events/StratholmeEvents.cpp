@@ -311,6 +311,8 @@ namespace
     // Proximity-gating the condition keeps it un-due until the tank is actually
     // there, exactly like the ziggurats.
     constexpr float STR_TIMMY_NEAR = 60.0f;
+    // Reaches his spawn, 40yd from the centre, from anywhere inside STR_TIMMY_NEAR.
+    constexpr float STR_TIMMY_SEARCH = 120.0f;
 
     // DUE while the tank is near Timmy AND he is still hidden with any of his pack
     // alive within 70yd of him. Reads false once he has shown himself, he's gone,
@@ -320,7 +322,8 @@ namespace
         if (!bot ||
             bot->GetDistance(STR_TIMMY_X, STR_TIMMY_Y, STR_TIMMY_Z) > STR_TIMMY_NEAR)
             return false;  // not in Timmy's corner yet — don't arm from afar
-        Creature* timmy = DcTargeting::FindLiveCreatureOnMap(bot, STR_TIMMY);
+        // A grid search: this runs several times a tick, and he has not moved yet.
+        Creature* timmy = bot->FindNearestCreature(STR_TIMMY, STR_TIMMY_SEARCH, /*alive*/ true);
         if (!timmy)
             return false;  // grid not streamed in yet, or Timmy already dead
         if (timmy->IsVisible())
