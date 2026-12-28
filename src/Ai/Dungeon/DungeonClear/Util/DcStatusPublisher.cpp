@@ -4,6 +4,7 @@
  */
 
 #include "DcStatusPublisher.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossHold.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 
 #include "DungeonClearUtil.h"   // DcTargeting::GetInstanceScript (until DcTargeting moves)
@@ -205,6 +206,8 @@ std::string DcStatusPublisher::GateWaitDetail(PlayerbotAI* botAI)
 {
     AiObjectContext* context = botAI->GetAiObjectContext();
     Player* bot = botAI->GetBot();
+    if (std::string const hold = DcBossHold::WaitDetail(bot, context); !hold.empty())
+        return hold;
     DcPullContext const& pull = AI_VALUE(DcPullContext&, DcKey::PullContext);
     if (!pull.gateWaitMs || GetMSTimeDiffToNow(pull.gateWaitMs) > DC_PATROL_GATE_STATUS_MS)
         return {};

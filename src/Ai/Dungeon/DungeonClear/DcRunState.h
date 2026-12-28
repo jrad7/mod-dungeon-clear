@@ -18,6 +18,7 @@
 #include "ObjectGuid.h"
 #include "Timer.h"
 
+#include "Ai/Dungeon/DungeonClear/Util/DcBossHoldDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
@@ -109,6 +110,11 @@ struct DcRunState
     // full Reset() (a fresh run earns a fresh heads-up at every boss).
     // See DcWaitAtBossDecision.h for the whole design.
     ObjectGuid  waitedBossGuid;
+
+    // The hold before a patrolling boss (Util/DcBossHold.h): the boss it has let go because he was
+    // coming, and the progress of the walk to the hold.
+    ObjectGuid  releasedBossGuid;
+    DcBossHoldWalk holdWalk;
 
     // getMSTime() at which the SEALED-ENCOUNTER muster began holding the boss engage
     // (0 = not mustering). See SealedEncounterRegistry: for a boss whose room locks

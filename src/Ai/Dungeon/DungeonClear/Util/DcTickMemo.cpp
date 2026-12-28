@@ -4,6 +4,7 @@
  */
 
 #include "DcTickMemo.h"
+#include "DcBossHold.h"
 
 #include <cmath>
 
@@ -87,6 +88,17 @@ ScriptedPullStage const* DcTickMemoAccess::ScriptedStage(Player* bot, AiObjectCo
     // an int keeps the memo a plain trivially-copyable POD that EnsureFresh can
     // reset by assignment). Re-resolving it is a two-row table walk.
     return ScriptedPullRegistry::Find(bot->GetMapId(), m.scriptedStage);
+}
+
+DcBossHoldStep DcTickMemoAccess::BossHoldStep(Player* bot, AiObjectContext* ctx)
+{
+    if (!bot || !ctx)
+        return DcBossHoldStep::None;
+
+    DcTickMemo& m = Memo(ctx);
+    if (m.bossHoldStep < 0)
+        m.bossHoldStep = static_cast<std::int8_t>(DcBossHold::Step(bot, ctx));
+    return static_cast<DcBossHoldStep>(m.bossHoldStep);
 }
 
 bool DcTickMemoAccess::LevelReachable(Player* bot, AiObjectContext* ctx, Unit* u)

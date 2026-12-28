@@ -67,6 +67,11 @@ void DungeonClearStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         "dungeon clear event due",
         { NextAction("dungeon clear run event", DcRel::EventDue) }));
 
+    // The pause before a patrolling boss: preempts the engage, the trash rungs and the advance.
+    triggers.push_back(new TriggerNode(
+        "dungeon clear boss hold",
+        { NextAction("dungeon clear boss hold", DcRel::BossHold) }));
+
     // Within engage range of next boss.
     triggers.push_back(new TriggerNode(
         "dungeon clear at boss",

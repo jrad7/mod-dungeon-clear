@@ -18,6 +18,7 @@ public:
         // Engine triggers (state predicates).
         creators["dungeon clear idle"] = &DungeonClearTriggerContext::idle;
         creators["dungeon clear at boss"] = &DungeonClearTriggerContext::at_boss;
+        creators["dungeon clear boss hold"] = &DungeonClearTriggerContext::boss_hold;
         creators["dungeon clear at objective"] = &DungeonClearTriggerContext::at_objective;
         creators["dungeon clear event due"] = &DungeonClearTriggerContext::event_due;
         creators["dungeon clear event due combat"] = &DungeonClearTriggerContext::event_due_combat;
@@ -79,6 +80,7 @@ public:
 private:
     static Trigger* idle(PlayerbotAI* ai) { return new DungeonClearIdleTrigger(ai); }
     static Trigger* at_boss(PlayerbotAI* ai) { return new DungeonClearAtBossTrigger(ai); }
+    static Trigger* boss_hold(PlayerbotAI* ai) { return new DungeonClearBossHoldTrigger(ai); }
     static Trigger* at_objective(PlayerbotAI* ai) { return new DungeonClearAtObjectiveTrigger(ai); }
     static Trigger* event_due(PlayerbotAI* ai) { return new DungeonClearEventDueTrigger(ai); }
     static Trigger* event_due_combat(PlayerbotAI* ai) { return new DungeonClearEventDueCombatTrigger(ai); }

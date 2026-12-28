@@ -35,7 +35,8 @@ class Player;
 //     but read by observer callbacks that fire from map-update threads. Lock
 //     _runsMutex in: Start's push_back, Tick's erase pass, and both observer
 //     callbacks for the lookup PLUS the forwarded call (so a job can't be
-//     erased out from under a map thread mid-callback). WriteLiveStatus locks
+//     erased out from under a map thread mid-callback). IsRunTank locks it
+//     for its lookup from a map thread. WriteLiveStatus locks
 //     it while gathering per-job snapshots. World-thread reads (Tick iteration,
 //     StatusText, Stop, cap/budget checks in Start) need no lock.
 //   * _reservedGuids and _provisionRR are world-thread only.
@@ -155,6 +156,9 @@ public:
     {
         return _reservedGuids.find(guid) != _reservedGuids.end();
     }
+
+    // Is `tank` the driver of a test or lab run? Such a run has no player to answer a pause.
+    bool IsRunTank(ObjectGuid tank) const;
 
     // Drive every live job from the global playerbots tick (world thread).
     void Tick(uint32 diff);

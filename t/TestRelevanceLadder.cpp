@@ -28,6 +28,7 @@ TEST(DungeonClearRelevanceTest, NonCombatLadderStrictlyDescends)
     EXPECT_GT(DcRel::HealReposition,  DcRel::HakkarSuppressor);
     EXPECT_GT(DcRel::HakkarSuppressor, DcRel::HakkarFlame);
     EXPECT_GT(DcRel::HakkarFlame,     DcRel::Pull);        // tie-broken (was ==)
+    EXPECT_GT(DcRel::BossHold,        DcRel::Pull);        // nothing pulls from under the hold
     EXPECT_GT(DcRel::Pull,            DcRel::HakkarLootBlood);
     EXPECT_GT(DcRel::HakkarLootBlood, DcRel::RezParty);
     EXPECT_GT(DcRel::RezParty,        DcRel::EventDue);

@@ -389,7 +389,9 @@ DungeonClear.UnreachableCombatPurgeSecs = 60
 #        done, Smart Rest top-off finished — so resuming pulls immediately.
 #        Each boss waits once per run; resuming, `dc go`, or re-approaching
 #        after the wait never re-pauses the same boss. Overridable per run
-#        from the companion addon.
+#        from the companion addon. The run also pauses before Blackwing Lair's
+#        Firemaw, whatever this is set to, and again after a wipe: the tank
+#        waits by the door until he comes.
 #            0 = off (the tank pulls bosses unprompted)
 #            1 = on
 #

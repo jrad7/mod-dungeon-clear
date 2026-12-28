@@ -579,6 +579,15 @@ void DcTestRunManager::WriteLiveStatus()
     f << json << '\n';
 }
 
+bool DcTestRunManager::IsRunTank(ObjectGuid tank) const
+{
+    std::lock_guard<std::mutex> lock(_runsMutex);
+    for (auto const& job : _runs)
+        if (job->TankGuid() == tank)
+            return true;
+    return false;
+}
+
 void DcTestRunManager::OnRunDisabled(Player* leader, std::string const& reason)
 {
     if (!leader)
