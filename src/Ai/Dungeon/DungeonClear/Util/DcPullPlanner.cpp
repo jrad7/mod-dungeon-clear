@@ -1295,22 +1295,21 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
             if (!snap.ok)
                 continue;
             Position cand(snap.x, snap.y, snap.z);
+            // This ground was never walked: take it only when it clears safeRadius.
+            // The cheap tests go first, the checks below build paths.
+            float const c = clearanceAt(cand);
+            if (campOffLimits(cand) || c < safeRadius)
+                continue;
             // The projection ignores walls: the snapped point can land on-mesh
             // but on the far side of a wall / on another level. Only keep it if a
             // complete generated path reaches it, so the move never straight-lines
             // through the geometry in between — and never across/into a shut door.
-            if (campOffLimits(cand) || !IsNavReachable(bot, cand) ||
-                CampBlockedByDoor(bot, cand) || CampInHazard(bot, live, cand) ||
-                CampOverZoneLine(bot, cand))
+            if (!IsNavReachable(bot, cand) || CampBlockedByDoor(bot, cand) ||
+                CampInHazard(bot, live, cand) || CampOverZoneLine(bot, cand))
                 continue;
-            float const c = clearanceAt(cand);
-            // This ground was never walked: take it only when it clears safeRadius.
-            if (c >= safeRadius)
-            {
-                clearanceOut = c;
-                dragOut = tankPos.GetExactDist(&cand);
-                return cand;
-            }
+            clearanceOut = c;
+            dragOut = tankPos.GetExactDist(&cand);
+            return cand;
         }
     }
 
