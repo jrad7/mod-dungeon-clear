@@ -13,11 +13,10 @@
 // The wait for a patrolling boss, apart from the world reads that feed it, so it can
 // be unit tested. ScriptedPullRegistry::GateHolds builds the inputs.
 //
-// A scripted stage's pack stands where a boss's waypoint path ends. Pulling it while
-// he can still walk into it joins the fights, so the stage waits until he is walking
-// away. The rule matches the one mod-playerbots PR #3020 proposes for the same boss.
+// A scripted stage's pack stands where a boss's waypoint path turns back. Pulling it while he can still
+// walk into it joins the fights, so the stage waits until he is walking away.
 
-// The reference point is where his path ends nearest the pack; `clearance` is how far
+// The reference point is where his path comes nearest the pack; `clearance` is how far
 // from it he has to be before the pack is safe to pull.
 struct DcPatrolGate
 {
@@ -25,12 +24,16 @@ struct DcPatrolGate
     // Standing still or walking towards the reference point holds the gate even beyond
     // the clearance: he turns round and comes back.
     bool walkAway;
+    // Only waypoints [legFrom, legTo) of his path open the gate, and only walking; legTo 0 = no leg.
+    std::uint32_t legFrom = 0, legTo = 0;
 };
 
 struct DcPatrolBoss
 {
     bool alive, inCombat, moving;
     float x, y, orientation;
+    // The last one he reached on his path, 0 while he is off it.
+    std::uint32_t waypoint = 0;
 };
 
 // True while the boss can reach the pack: the stage neither tags nor approaches nor engages it.
@@ -42,6 +45,8 @@ inline bool DcPatrolGateHolds(DcPatrolGate const& g, DcPatrolBoss const& b)
         return true;
     float const dx = b.x - g.refX, dy = b.y - g.refY;
     if (std::hypot(dx, dy) < g.clearance)
+        return true;
+    if (g.legTo && (!b.moving || b.waypoint < g.legFrom || b.waypoint >= g.legTo))
         return true;
     return g.walkAway && (!b.moving || std::cos(b.orientation) * dx + std::sin(b.orientation) * dy <= 0.0f);
 }
