@@ -301,7 +301,7 @@ DcPartyState::SpreadGate DcPartyState::GetSpreadGate(Player* bot, AiObjectContex
         // Emperor's standoff; every member's recall latched RAN AWAY, and the tank
         // held "Waiting on Yidama, Zesh, Moge (out of range)" with all three within
         // 23yd of it for sixteen minutes. Stranded recovery measures to the tank, so
-        // it never saw them. (A member with the tank now passes either way.)
+        // it never saw them.
         if (DungeonClearMath::CampAnchorIsStale(bot->GetExactDist2d(&pull.camp),
                                                 gate.maxTankGap))
         {

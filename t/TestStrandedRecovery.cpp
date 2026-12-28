@@ -305,7 +305,7 @@ TEST(DcStrandedRecoveryTest, CampAnchoredGateIsNotBorrowed)
 // sk-20261019-003633 (Emperor's throne room, three runs): a camp-anchored gate
 // held the tank on a member 29.6-40yd from the camp while it stood 14-23yd from
 // the tank, so the tank-only test never saw it. The camp test, with the camp's
-// own radius, does. The gate now passes such a member; a stalled run still
+// own radius, does. The gate passes such a member, and a stalled run still
 // gathers it.
 TEST(DcStrandedRecoveryTest, PastTheCampSpreadIsStrandedWhileNearTheTank)
 {
