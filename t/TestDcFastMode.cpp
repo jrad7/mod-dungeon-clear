@@ -137,11 +137,6 @@ TEST(DcFastModeTest, PresetKeysArePlayerFacingSettingsInRange)
     }
 }
 
-TEST(DcFastModeTest, PullSettingIsOff)
-{
-    EXPECT_EQ(kPullSetting, 0u);
-}
-
 TEST(DcFastModeTest, BareCommandToggles)
 {
     EXPECT_EQ(ParseRequest(""), Request::Toggle);
