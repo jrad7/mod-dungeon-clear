@@ -13,6 +13,7 @@
 #include "Creature.h"
 #include "Group.h"
 #include "InstanceScript.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "Player.h"
@@ -147,6 +148,15 @@ namespace
             present = true;
         }
         return present;
+    }
+
+    // TerminalDone against the live instance.
+    bool TerminalDoneNow(Player* bot, DungeonWing const& wing)
+    {
+        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
+        return DcRunWing::TerminalDone(wing, DungeonBossesValue::AllWings(bot),
+                                       inst ? inst->GetCompletedEncounterMask() : 0u,
+                                       EntryHasOnlyCorpses(bot->GetMap(), wing.terminalBossEntry));
     }
 
     // Every party bot on the map re-derives its boss list (5s-cached) and next
@@ -329,4 +339,29 @@ void DcRunWing::ClearFallback(Player* bot)
     Latch& latch = DcRun::Of(holderAI).runWing;
     if (latch.source == Source::Fallback || !Holds(latch, bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0))
         latch = Latch{};
+}
+
+bool DcRunWing::KeepsFallback(Player* bot)
+{
+    DungeonWingLayout const* layout = ExplicitLayout(bot);
+    Player* holder = LatchHolder(bot);
+    PlayerbotAI* holderAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
+    if (!layout || !holderAI)
+        return false;
+    Latch const& latch = DcRun::Of(holderAI).runWing;
+    if (!Holds(latch, bot->GetMap()->GetInstanceId()))
+        return false;
+    DungeonWing const* wing = DungeonWingRegistry::FindWing(*layout, latch.token);
+    if (!wing)
+        return false;
+    return DcWingContinue::KeepsWing(layout->continueToNextWing, latch.source == Source::Fallback,
+                                     TerminalDoneNow(bot, *wing));
+}
+
+DungeonWing const* DcRunWing::QueuedWing(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    if (!group || !group->isLFGGroup())
+        return nullptr;
+    return DungeonWingRegistry::WingForLfgDungeon(bot->GetMapId(), sLFGMgr->GetDungeon(group->GetGUID()));
 }

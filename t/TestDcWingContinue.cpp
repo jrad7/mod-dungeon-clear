@@ -132,6 +132,25 @@ TEST(DcWingContinueTest, SkipsAFinishedWingForTheFirstUnfinishedOne)
     EXPECT_EQ(DcWingContinue::NextWing(in), 2u);
 }
 
+TEST(DcWingContinueTest, NewDcOnStaysInTheWingTheRunWentOnInto)
+{
+    // Bael'Gar skipped, then a wipe in the Upper City with the Emperor alive.
+    EXPECT_TRUE(DcWingContinue::KeepsWing(/*layoutContinues*/ true, /*fallbackLatch*/ true,
+                                          /*latchedTerminalDone*/ false));
+}
+
+TEST(DcWingContinueTest, NewDcOnLeavesAFinishedWing)
+{
+    // Emperor dead, Bael'Gar skipped and alive: the next run may go back to him.
+    EXPECT_FALSE(DcWingContinue::KeepsWing(true, true, /*latchedTerminalDone*/ true));
+}
+
+TEST(DcWingContinueTest, NewDcOnRereadsTheWingWithoutTheFlagOrAFallbackLatch)
+{
+    EXPECT_FALSE(DcWingContinue::KeepsWing(/*layoutContinues*/ false, true, false));
+    EXPECT_FALSE(DcWingContinue::KeepsWing(true, /*fallbackLatch*/ false, false));
+}
+
 TEST(DcWingContinueTest, CurrentIndexPastTheLayoutEndsTheRun)
 {
     DcWingContinue::Inputs in = DbDone();

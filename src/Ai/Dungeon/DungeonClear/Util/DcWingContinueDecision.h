@@ -59,6 +59,15 @@ namespace DcWingContinue
         }
         return kNone;
     }
+
+    // Whether a new bare `dc on` stays in the wing latched for this instance. The
+    // run clears its skips on every `dc on`, so without this a party that skipped
+    // Bael'Gar and wiped in the Upper City would be sent back to him. A finished
+    // wing is let go, which leaves a skipped boss reachable after the last one.
+    inline bool KeepsWing(bool layoutContinues, bool fallbackLatch, bool latchedTerminalDone)
+    {
+        return layoutContinues && fallbackLatch && !latchedTerminalDone;
+    }
 }
 
 #endif  // _PLAYERBOT_DCWINGCONTINUEDECISION_H

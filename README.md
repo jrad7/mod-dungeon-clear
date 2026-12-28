@@ -87,8 +87,8 @@ revert to the player automatically.
 In Blackrock Depths a bare `dc on` clears the Detention Block and then goes on
 into the Upper City. `dc on brd-db`, `dc on brd-uc` and `dc wing` pick one wing
 for the instance, and every run there ends with it. A dungeon finder group's run
-ends with the wing it started in; a group that queued for the Upper City can
-start there with `dc on brd-uc`.
+never goes on: a bare `dc on` takes the wing the group queued for, and the run
+ends there.
 
 ## Pull modes
 
