@@ -35,7 +35,7 @@ namespace
     float constexpr BOT_AGGRO_PLUS_2 = 26.7f, OPENER_RANGE = 28.0f;
     // A walking level 60 unit is engaged by Ebonroc 23yd from him (measured).
     float constexpr EBONROC_AGGRO = 23.0f;
-    // The end of Ebonroc's waypoint path, at the foot of the stairs.
+    // Where Ebonroc's waypoint path turns back, at the foot of the stairs.
     float constexpr EBONROC_NEAR_X = -7414.41f, EBONROC_NEAR_Y = -963.3f, EBONROC_NEAR_Z = 466.5f;
     uint32 constexpr KRIXIX = 14401;
     uint32 constexpr WYRMGUARD = 12460;
@@ -107,7 +107,8 @@ TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowWaitsForEbonroc)
 
     ScriptedPullStage const& s = *rows.back();
     EXPECT_EQ(s.gateBossEntry, NPC_EBONROC);
-    EXPECT_TRUE(s.gate.walkAway);
+    EXPECT_EQ(s.gate.legFrom, 7u) << "the foot of his path";
+    EXPECT_EQ(s.gate.legTo, 13u) << "the top, where he wanders";
     // The gate guards this pack: its reference is at the pack's own side of the room, and the tag
     // spot lies inside Ebonroc's aggro of it, so the tag is only taken with the gate open.
     EXPECT_LT(Dist(s.gate.refX, s.gate.refY, s.gate.refZ, s.packX, s.packY, s.packZ), 25.0f);
@@ -118,6 +119,44 @@ TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowWaitsForEbonroc)
     EXPECT_TRUE(ScriptedPullRegistry::IsPackEntry(s, WYRMGUARD));
     EXPECT_TRUE(ScriptedPullRegistry::IsPackEntry(s, KRIXIX));
     EXPECT_TRUE(ScriptedPullRegistry::InPack(s, GUARD_X, GUARD_Y, GUARD_Z));
+}
+
+namespace
+{
+    // Waypoints 8 and 10 of Ebonroc's path, 14yd and 30yd from the foot.
+    float constexpr LOW_X = -7418.1f, LOW_Y = -976.6f, HIGH_X = -7392.4f, HIGH_Y = -983.4f;
+
+    // The Wyrmguard row's answer with Ebonroc out of combat at (x, y), facing away from the foot.
+    bool WyrmguardsWait(uint32 waypoint, float x, float y, bool moving = true)
+    {
+        DcPatrolGate const& gate = RowsFor(NPC_EBONROC).back()->gate;
+        float const away = std::atan2(y - gate.refY, x - gate.refX);
+        return DcPatrolGateHolds(gate, {true, false, moving, x, y, away, waypoint});
+    }
+}
+
+TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowWaitsWhileEbonrocWandersAtTheTop)
+{
+    EXPECT_TRUE(WyrmguardsWait(0, EBONROC_X, EBONROC_Y)) << "off his path";
+    EXPECT_TRUE(WyrmguardsWait(13, EBONROC_X, EBONROC_Y)) << "walking back onto it";
+}
+
+TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowIsPulledWhileEbonrocClimbsAwayFromTheFoot)
+{
+    for (uint32 waypoint = 7; waypoint < 13; ++waypoint)
+        EXPECT_FALSE(WyrmguardsWait(waypoint, HIGH_X, HIGH_Y)) << waypoint;
+}
+
+TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowWaitsWhileEbonrocWalksDownToTheFoot)
+{
+    for (uint32 waypoint = 1; waypoint < 7; ++waypoint)
+        EXPECT_TRUE(WyrmguardsWait(waypoint, HIGH_X, HIGH_Y)) << waypoint;
+}
+
+TEST(DungeonClearBwlDrakeHallTest, TheWyrmguardRowWaitsUntilEbonrocIsClearOfTheFootAndMoving)
+{
+    EXPECT_TRUE(WyrmguardsWait(7, LOW_X, LOW_Y)) << "climbing, inside the clearance";
+    EXPECT_TRUE(WyrmguardsWait(9, HIGH_X, HIGH_Y, /*moving*/ false)) << "stopped on the climb";
 }
 
 namespace
@@ -164,6 +203,11 @@ TEST(DcPatrolGateTest, WithoutWalkAwayAStandingBossBeyondTheClearanceOpensTheGat
 {
     DcPatrolGate const noWalk{0.0f, 0.0f, 0.0f, 20.0f, false};
     EXPECT_FALSE(DcPatrolGateHolds(noWalk, {true, false, false, 30.0f, 0.0f, TOWARDS}));
+}
+
+TEST(DcPatrolGateTest, AGateWithoutALegIgnoresTheWaypoint)
+{
+    EXPECT_FALSE(DcPatrolGateHolds(GATE, {true, false, true, 30.0f, 0.0f, AWAY, 13u}));
 }
 
 TEST(DcPatrolGateTest, TheClearanceIsMeasuredInTheGroundPlaneFromTheReference)

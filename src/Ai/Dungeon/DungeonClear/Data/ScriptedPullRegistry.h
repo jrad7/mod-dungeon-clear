@@ -146,8 +146,8 @@ struct ScriptedPullStage
     float standX{0.0f}, standY{0.0f}, standZ{0.0f};
 
     // Where a gated stage's tank waits while the gate holds, apart from the tag spot: a tag spot
-    // can lie inside the gate boss's reach at the end of his path, so the tank waits on a point
-    // outside it. (0,0,0) => wait on the stand spot, as every row without a gate does.
+    // can lie inside the gate boss's reach where his path comes nearest the pack, so the tank waits
+    // on a point outside it. (0,0,0) => wait on the stand spot, as every row without a gate does.
     float waitX{0.0f}, waitY{0.0f}, waitZ{0.0f};
 
     bool HasWaitPoint() const

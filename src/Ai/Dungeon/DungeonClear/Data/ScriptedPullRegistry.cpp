@@ -504,9 +504,9 @@ namespace
     // anchor, so SelectOrder sees the whole chain and cannot skip a live pack.
     //
     // EBONROC PATROLS. His path (waypoints 857800) comes down the stairs to the ramp foot,
-    // 15yd from the Wyrmguards, and he walks it on his own timer. The tag spot is 21yd from
-    // the end of it, so the tag is safe only while he is up the ramp: the Wyrmguard row
-    // carries a gate on him and waits at a hold spot 28.5yd from it, with no time limit.
+    // 15yd from the Wyrmguards, and climbs back, on his own timer. The tag spot is 21yd from
+    // the foot, so the tag is safe only while he climbs away: the Wyrmguard row carries
+    // a gate on him and waits at a hold spot 28.5yd from it, with no time limit.
     //
     // THE WYRMGUARDS: a ranged tag from 27yd, the camp in the middle of the emptied ring
     // room ~72yd from their homes. They run at 12yd/s, twice the tank, so a longer drag
@@ -526,11 +526,13 @@ namespace
 
     float constexpr BWL_RAMP_CAMP_X = -7494.1f, BWL_RAMP_CAMP_Y = -930.1f, BWL_RAMP_CAMP_Z = 457.7f;
     float constexpr BWL_RING_ARM_X = -7475.0f, BWL_RING_ARM_Y = -915.0f, BWL_RING_ARM_Z = 462.0f;
-    // The foot of Ebonroc's stairs, where his path ends; the same point mod-playerbots PR #3020
+    // The foot of Ebonroc's stairs, where his path turns back; the same point mod-playerbots PR #3020
     // holds on.
     float constexpr BWL_EBONROC_FOOT_X = -7414.41f, BWL_EBONROC_FOOT_Y = -963.30f, BWL_EBONROC_FOOT_Z = 466.54f;
-    // Pull only once he is this far from the foot and walking away from it.
+    // Pull only once he is this far from the foot and climbing from it (waypoint 7) towards the top (13),
+    // where he wanders for 15s facing any way and then comes straight back down.
     float constexpr BWL_EBONROC_CLEARANCE = 20.0f;
+    uint32 constexpr BWL_EBONROC_FOOT_WAYPOINT = 7, BWL_EBONROC_TOP_WAYPOINT = 13;
 
     struct BwlRow
     {
@@ -601,7 +603,8 @@ namespace
             {
                 s.gateBossEntry = BWL_EBONROC;
                 s.gate = {BWL_EBONROC_FOOT_X, BWL_EBONROC_FOOT_Y, BWL_EBONROC_FOOT_Z,
-                          BWL_EBONROC_CLEARANCE, /*walkAway*/ true};
+                          BWL_EBONROC_CLEARANCE, /*walkAway*/ false,
+                          BWL_EBONROC_FOOT_WAYPOINT, BWL_EBONROC_TOP_WAYPOINT};
             }
             t.push_back(s);
         }
@@ -967,8 +970,11 @@ bool ScriptedPullRegistry::GateHolds(Player* bot, AiObjectContext* ctx, Scripted
     Creature const* const boss = DcTargeting::GetLiveBoss(bot, ctx, s.gateBossEntry);
     if (!boss)
         return false;
-    return DcPatrolGateHolds(s.gate, {boss->IsAlive(), boss->IsInCombat(), boss->isMoving(),
-                                      boss->GetPositionX(), boss->GetPositionY(), boss->GetOrientation()});
+    DcPatrolBoss seen{boss->IsAlive(),      boss->IsInCombat(),   boss->isMoving(),
+                      boss->GetPositionX(), boss->GetPositionY(), boss->GetOrientation()};
+    if (boss->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
+        seen.waypoint = boss->GetCurrentWaypointID();
+    return DcPatrolGateHolds(s.gate, seen);
 }
 
 ScriptedPullStage const* ScriptedPullRegistry::GatedStageAt(uint32 mapId, uint32 entry, float x, float y, float z)
