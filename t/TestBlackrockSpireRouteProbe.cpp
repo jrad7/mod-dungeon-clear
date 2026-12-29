@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -132,7 +133,7 @@ TEST(BlackrockSpireRouteProbe, RawCorridorAcrossTheRookeryKeepsOffTheEggs)
     EXPECT_LT(r.routeLength2d, 150.0f) << "the corridor left the north side of the floor";
 }
 
-// The authored row (DcBlackrockSpire::ROOKERY_ROUTE): every anchor on the mesh at
+// The authored row (DcBlackrockSpire::HALL_ROUTE, then ROOKERY_ROUTE): every anchor on the mesh at
 // its z, every straight leg on the mesh sample by sample (anchors are walked as
 // straight legs), and the Rookery legs egg-clear.
 TEST(BlackrockSpireRouteProbe, RookeryAnchorRouteIsWalkableAndEggClear)
@@ -141,18 +142,20 @@ TEST(BlackrockSpireRouteProbe, RookeryAnchorRouteIsWalkableAndEggClear)
     if (!mesh)
         GTEST_SKIP() << "DC_PROBE_MMAPS unset or map 229 mmaps missing";
 
-    constexpr std::size_t kN = sizeof(B::ROOKERY_ROUTE) / sizeof(B::ROOKERY_ROUTE[0]);
+    std::vector<B::LanePoint> route(std::begin(B::HALL_ROUTE), std::end(B::HALL_ROUTE));
+    route.insert(route.end(), std::begin(B::ROOKERY_ROUTE), std::end(B::ROOKERY_ROUTE));
+    std::size_t const kN = route.size();
     uint32 offMesh = 0;
     for (std::size_t i = 0; i < kN; ++i)
     {
-        B::LanePoint const& a = B::ROOKERY_ROUTE[i];
+        B::LanePoint const& a = route[i];
         G3D::Vector3 s;
         ASSERT_TRUE(DcNavHarness::NearestPoint(mesh.get(), a.x, a.y, a.z, 1.0f, 2.5f, s))
             << "anchor " << i << " is off the navmesh";
         EXPECT_LT(std::fabs(s.z - a.z), 2.0f) << "anchor " << i << " snapped to another floor";
         if (i + 1 == kN)
             continue;
-        B::LanePoint const& b = B::ROOKERY_ROUTE[i + 1];
+        B::LanePoint const& b = route[i + 1];
         float const len = std::hypot(b.x - a.x, b.y - a.y);
         int const steps = std::max(1, static_cast<int>(len / 1.0f));
         for (int k = 1; k < steps; ++k)
@@ -244,14 +247,17 @@ TEST(BlackrockSpireRouteProbe, UbrsSpotsAreOnTheNavmeshAndChained)
     }
 }
 
-// Authoring aid: the corridor from Emberseer's room to Emberseer Out, and from the
-// upper floor to the stadium muster point, printed vertex by vertex.
+// Authoring aid: the corridors from the instance portal to the Dragonspine Door, on
+// to Emberseer's room, from there to Emberseer Out, and from the upper floor to the
+// stadium muster point, printed vertex by vertex.
 TEST(BlackrockSpireRouteProbe, PrintCrossingCorridors)
 {
     std::shared_ptr<dtNavMesh> mesh = LoadOrSkip();
     if (!mesh)
         GTEST_SKIP() << "DC_PROBE_MMAPS unset or map 229 mmaps missing";
     std::vector<std::pair<Pt, Pt>> const legs = {
+        { { 78.5f, -225.0f, 49.8f, "instance portal" }, { 126.9f, -319.1f, 70.9f, "Dragonspine Door" } },
+        { { 126.9f, -319.1f, 70.9f, "Dragonspine Door" }, { 143.0f, -265.75f, 95.66f, "Emberseer's room" } },
         { { 144.4f, -262.0f, 91.6f, "Emberseer's room" }, { 113.9f, -258.9f, 91.8f, "Emberseer Out" } },
         { { 108.1f, -266.0f, 106.7f, "upper floor" }, { 118.0f, -420.0f, 111.0f, "stadium muster" } },
     };

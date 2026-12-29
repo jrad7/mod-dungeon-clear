@@ -661,7 +661,7 @@ void RegisterBlackrockSpireRoute()
 {
     using namespace DcBlackrockSpire;
 
-    // --- Emberseer's room -> the stadium, across the Rookery ---------------
+    // --- the Dragonspine Door -> the stadium, across the Rookery ------------
     // The Rookery floor has 149 Rookery Eggs, 1.5yd proximity traps that hatch
     // a Whelp on any player. The navmesh's corridor across it is egg-clear today
     // by 3.3yd and by accident: any change that moves it (taxing the egg
@@ -674,11 +674,21 @@ void RegisterBlackrockSpireRoute()
     // radius, so the tank walks the lane rather than cutting its corners.
     //
     // Keyed on the Blackrock Stadium objective, the next roster target after
-    // Emberseer, and starting in Emberseer's room, where the party stands when
-    // he dies; it ends on that objective's anchor, the muster point.
+    // Emberseer. It starts at the Dragonspine Door, because a new run with him
+    // dead heads for the stadium from the instance portal; after his death the
+    // party joins it in his room. It ends on that objective's anchor, the muster
+    // point.
     // Followers still path to the tank with the stock PathGenerator; a trailing
     // bot can clip an egg, and one or two Whelps are a non-event at level 60.
     std::vector<WaypointHint> hints;
+    for (LanePoint const& p : HALL_ROUTE)
+    {
+        WaypointHint h;
+        h.x = p.x;
+        h.y = p.y;
+        h.z = p.z;
+        hints.push_back(h);
+    }
     for (uint32 i = 0; i < sizeof(ROOKERY_ROUTE) / sizeof(ROOKERY_ROUTE[0]); ++i)
     {
         WaypointHint h;

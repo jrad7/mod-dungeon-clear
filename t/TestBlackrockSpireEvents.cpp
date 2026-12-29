@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -405,17 +406,21 @@ TEST(DcBlackrockSpireTest, NoPenaltyRowTaxesTheRookeryFloor)
 
 // The authored crossing: registered for the leg out of Emberseer's room, every
 // leg short, the measured lane walked point for point with a tight arrive radius.
+// It starts at the Dragonspine Door: a new run with Emberseer dead comes from the
+// instance portal, through the hall, and reads its progress off this route.
 TEST(DcBlackrockSpireTest, RookeryAnchorRouteWalksTheLane)
 {
     std::vector<WaypointHint> const* hints =
         DungeonClearRouteRegistry::Get(B::MAP_ID, DUNGEON_DIFFICULTY_NORMAL, Obj(B::OBJ_BLACKROCK_STADIUM));
     ASSERT_NE(hints, nullptr);
-    constexpr std::size_t kN = sizeof(B::ROOKERY_ROUTE) / sizeof(B::ROOKERY_ROUTE[0]);
+    constexpr std::size_t kHall = std::size(B::HALL_ROUTE);
+    constexpr std::size_t kN = kHall + std::size(B::ROOKERY_ROUTE);
     ASSERT_EQ(hints->size(), kN);
 
-    // Starts in Emberseer's room (where he dies), ends on the stadium objective's
-    // anchor, the muster point.
-    EXPECT_LT(std::hypot((*hints)[0].x - 144.4f, (*hints)[0].y - -258.0f), 10.0f);
+    // Starts at the Dragonspine Door, passes Emberseer's room (where he dies),
+    // ends on the stadium objective's anchor, the muster point.
+    EXPECT_LT(std::hypot((*hints)[0].x - 126.9f, (*hints)[0].y - -319.1f), 5.0f) << "GO_DRAGONSPINE_DOOR";
+    EXPECT_LT(std::hypot((*hints)[kHall].x - 144.4f, (*hints)[kHall].y - -258.0f), 12.0f);
     EXPECT_LT(std::hypot(hints->back().x - B::STADIUM_MUSTER_X, hints->back().y - B::STADIUM_MUSTER_Y), 0.5f);
     // The leg out of Emberseer's room leads to the stadium objective.
     std::vector<DungeonBossInfo> const ubrs = Wing("ubrs");
@@ -431,13 +436,13 @@ TEST(DcBlackrockSpireTest, RookeryAnchorRouteWalksTheLane)
     for (B::LanePoint const& l : B::ROOKERY_LANE)
     {
         bool found = false;
-        for (uint32 i = B::ROOKERY_ROUTE_LANE_FIRST; i <= B::ROOKERY_ROUTE_LANE_LAST; ++i)
+        for (std::size_t i = kHall + B::ROOKERY_ROUTE_LANE_FIRST; i <= kHall + B::ROOKERY_ROUTE_LANE_LAST; ++i)
             found = found || (std::fabs((*hints)[i].x - l.x) < 0.01f && std::fabs((*hints)[i].y - l.y) < 0.01f);
         EXPECT_TRUE(found) << "lane point (" << l.x << ", " << l.y << ")";
     }
     for (std::size_t i = 0; i < kN; ++i)
     {
-        bool const lane = i >= B::ROOKERY_ROUTE_LANE_FIRST && i <= B::ROOKERY_ROUTE_LANE_LAST;
+        bool const lane = i >= kHall + B::ROOKERY_ROUTE_LANE_FIRST && i <= kHall + B::ROOKERY_ROUTE_LANE_LAST;
         EXPECT_FLOAT_EQ((*hints)[i].arriveRadius, lane ? B::ROOKERY_ANCHOR_ARRIVE : WaypointHint{}.arriveRadius)
             << "anchor " << i;
     }
