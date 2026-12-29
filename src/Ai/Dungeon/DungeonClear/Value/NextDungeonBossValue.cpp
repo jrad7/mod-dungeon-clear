@@ -130,7 +130,8 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
     // TERMINAL BOSS = WING COMPLETE. A wing chosen per run (Blackrock Spire) ends
     // at its last boss: once Overlord Wyrmthalak is down an LBRS run is finished,
     // whatever else in the wing was skipped or never reachable — it must not go
-    // on looking for more. An empty result is the all-cleared contract, so the run
+    // on looking for more. An empty result is the all-cleared contract: the run
+    // goes on into the next wing when DcRunWing::NextWing gives one, else it
     // disables with kReasonAllCleared exactly as a fully-cleared list would.
     if (DungeonWing const* wing = DcRunWing::Resolve(bot); wing && wing->terminalBossEntry)
     {

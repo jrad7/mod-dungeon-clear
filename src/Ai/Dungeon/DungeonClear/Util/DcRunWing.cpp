@@ -10,7 +10,10 @@
 #include <optional>
 #include <unordered_set>
 
+#include "Creature.h"
 #include "Group.h"
+#include "InstanceScript.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "Player.h"
@@ -20,6 +23,9 @@
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcWingContinueDecision.h"
+#include "Ai/Dungeon/DungeonClear/Value/DungeonBossesValue.h"
 
 char const* DcRunWing::SourceName(Source source)
 {
@@ -127,6 +133,32 @@ namespace
         return GET_PLAYERBOT_AI(bot) ? bot : nullptr;
     }
 
+    // Every spawned copy of `entry` is dead (the boss reads done before its kill
+    // bit flips; NextDungeonBossValue treats it the same way).
+    bool EntryHasOnlyCorpses(Map* map, uint32 entry)
+    {
+        bool present = false;
+        for (auto const& kv : map->GetCreatureBySpawnIdStore())
+        {
+            Creature* c = kv.second;
+            if (!c || c->GetEntry() != entry)
+                continue;
+            if (c->IsAlive())
+                return false;
+            present = true;
+        }
+        return present;
+    }
+
+    // TerminalDone against the live instance.
+    bool TerminalDoneNow(Player* bot, DungeonWing const& wing)
+    {
+        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
+        return DcRunWing::TerminalDone(wing, DungeonBossesValue::AllWings(bot),
+                                       inst ? inst->GetCompletedEncounterMask() : 0u,
+                                       EntryHasOnlyCorpses(bot->GetMap(), wing.terminalBossEntry));
+    }
+
     // Every party bot on the map re-derives its boss list (5s-cached) and next
     // boss on its next read, so a wing change takes effect at once.
     void RefreshPartyBossLists(Player* ref)
@@ -187,6 +219,56 @@ DungeonWing const* DcRunWing::Resolve(Player* bot)
                  region ? std::string("standing in ") + region : std::string("default"));
     }
     return wing;
+}
+
+DungeonWing const* DcRunWing::NextWing(Player* bot, std::unordered_set<uint32> const* skipped)
+{
+    DungeonWingLayout const* layout = ExplicitLayout(bot);
+    if (!layout || !layout->continueToNextWing)
+        return nullptr;
+    DungeonWing const* current = Resolve(bot);
+    if (!current)
+        return nullptr;
+
+    DcWingContinue::Inputs in;
+    in.layoutContinues = true;
+    in.current = DcWingContinue::kNone;
+    for (std::size_t i = 0; i < layout->wings.size(); ++i)
+    {
+        in.wingMasks.push_back(layout->wings[i].encounterMask);
+        if (layout->wings[i].token == current->token)
+            in.current = i;
+    }
+    if (in.current == DcWingContinue::kNone)
+        return nullptr;
+
+    // Resolve() found no latch means the wing came from the fallback.
+    Player* holder = LatchHolder(bot);
+    PlayerbotAI* holderAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
+    Latch const* latch = holderAI ? &DcRun::Of(holderAI).runWing : nullptr;
+    in.fallbackLatch = !latch || !Holds(*latch, bot->GetMap()->GetInstanceId()) ||
+                       latch->source == Source::Fallback;
+    Group const* group = bot->GetGroup();
+    in.lfgGroup = group && group->isLFGGroup();
+
+    InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
+    in.completedMask = inst ? inst->GetCompletedEncounterMask() : 0u;
+    std::vector<DungeonBossInfo> const bosses = DungeonBossesValue::AllWings(bot);
+    for (DungeonWing const& wing : layout->wings)
+        in.wingTerminalDone.push_back(
+            wing.terminalBossEntry != 0 &&
+            TerminalDone(wing, bosses, in.completedMask,
+                         EntryHasOnlyCorpses(bot->GetMap(), wing.terminalBossEntry)));
+    in.currentTerminalDone =
+        in.wingTerminalDone[in.current] ||
+        (current->terminalBossEntry != 0 && skipped && skipped->count(current->terminalBossEntry));
+
+    std::size_t const next = DcWingContinue::NextWing(in);
+    if (next == DcWingContinue::kNone)
+        return nullptr;
+    LOG_INFO("playerbots.dungeonclear", "[DC:{}] wing '{}' finished -> continuing into '{}'",
+             bot->GetName(), current->token, layout->wings[next].token);
+    return &layout->wings[next];
 }
 
 std::string DcRunWing::FenceWing(Player* bot)
@@ -257,4 +339,29 @@ void DcRunWing::ClearFallback(Player* bot)
     Latch& latch = DcRun::Of(holderAI).runWing;
     if (latch.source == Source::Fallback || !Holds(latch, bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0))
         latch = Latch{};
+}
+
+bool DcRunWing::KeepsFallback(Player* bot)
+{
+    DungeonWingLayout const* layout = ExplicitLayout(bot);
+    Player* holder = LatchHolder(bot);
+    PlayerbotAI* holderAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
+    if (!layout || !holderAI)
+        return false;
+    Latch const& latch = DcRun::Of(holderAI).runWing;
+    if (!Holds(latch, bot->GetMap()->GetInstanceId()))
+        return false;
+    DungeonWing const* wing = DungeonWingRegistry::FindWing(*layout, latch.token);
+    if (!wing)
+        return false;
+    return DcWingContinue::KeepsWing(layout->continueToNextWing, latch.source == Source::Fallback,
+                                     TerminalDoneNow(bot, *wing));
+}
+
+DungeonWing const* DcRunWing::QueuedWing(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    if (!group || !group->isLFGGroup())
+        return nullptr;
+    return DungeonWingRegistry::WingForLfgDungeon(bot->GetMapId(), sLFGMgr->GetDungeon(group->GetGUID()));
 }

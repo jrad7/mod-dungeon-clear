@@ -378,6 +378,9 @@ public:
 
     // `.dc on [wing]` — the optional wing (lbrs / ubrs, brd-db / brd-uc) picks the
     // half of a map whose wings are chosen per run (Blackrock Spire/Depths).
+    // Without one, Blackrock Depths goes on into the Upper City after the
+    // Detention Block, unless a wing was named in this instance or the group came
+    // from the dungeon finder.
     // `.dc wing [wing]` shows or changes it without toggling the run.
     static bool HandleOn(ChatHandler* handler, Optional<std::string> wing) { return RunDcCommand(handler, "dc on", wing ? *wing : ""); }
     static bool HandleOff(ChatHandler* handler)    { return RunDcCommand(handler, "dc off"); }

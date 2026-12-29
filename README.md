@@ -84,6 +84,16 @@ There is also `.dc test`, a GM-only automated test harness — see
 Non-tank party bots follow the tank only while it has dungeon clear enabled, then
 revert to the player automatically.
 
+In Blackrock Depths a bare `dc on` clears the Detention Block and then goes on
+into the Upper City. `dc on brd-db`, `dc on brd-uc` and `dc wing` pick one wing
+for the instance, and every run there ends with it. A dungeon finder group's run
+never goes on: a bare `dc on` takes the wing the group queued for, and the run
+ends there.
+
+Maraudon works the same way for a dungeon finder group: a bare `dc on` clears
+only the wing it queued for (Orange, Purple or Pristine Waters). `dc on maraudon`
+clears the whole dungeon, as a bare `dc on` does for any other group.
+
 ## Pull modes
 
 How the tank takes trash packs on the way to each boss. Choose from the addon's

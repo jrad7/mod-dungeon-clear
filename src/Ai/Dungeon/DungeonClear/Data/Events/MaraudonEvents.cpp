@@ -33,12 +33,13 @@ void RegisterMaraudonWings(std::unordered_map<uint32, DungeonWingLayout>& store)
     // Theradras), whose entrance drops the party in the inner waters. A
     // whole-map list there starts at Noxxion (bit 0) and walks the party back
     // out through the entire dungeon, so the wing is chosen per RUN
-    // (WingSelect::Explicit, see DcRunWing): the queue-fill latches the LFG
-    // dungeon's wing, `dc on <wing>` / a test row picks one by hand.
+    // (WingSelect::Explicit, see DcRunWing): the queue-fill, or a bare `dc on`
+    // in a dungeon finder group, latches the LFG dungeon's wing; `dc on <wing>`
+    // / a test row picks one by hand.
     //
     // With no choice made the run clears the WHOLE dungeon — the last wing,
     // "maraudon", lists all eight bosses and is the default — so a bare `dc
-    // on` behaves as it always has. It sits last so WingOf/WingName still
+    // on` outside a dungeon finder group clears everything. It sits last so WingOf/WingName still
     // label each boss with its region. There are no wing regions to fall back
     // on (the interior is connected), so the fallback is always "maraudon".
     //

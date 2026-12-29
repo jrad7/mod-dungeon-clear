@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "Define.h"
@@ -27,7 +28,8 @@ struct DungeonWingLayout;
 //
 //   1. Explicit — a test run sets it from its row; `.dc on <wing>` / `.dc wing
 //      <wing>` set it by hand.
-//   2. Lfg      — the dungeon queue-fill passes the group's LFG dungeon id.
+//   2. Lfg      — the group's LFG dungeon id: the dungeon queue-fill passes it, and
+//      a bare `dc on` reads it (QueuedWing).
 //   3. Fallback — the party stands inside a wing's region (the wing-tagged
 //      DcNavPenaltyRegistry rows) -> that wing; else the layout's defaultWing.
 //
@@ -106,6 +108,13 @@ namespace DcRunWing
     // (wing-tagged fence rows are then inactive).
     std::string FenceWing(Player* bot);
 
+    // The wing a run goes on into once its own wing is finished (a layout with
+    // continueToNextWing, a Fallback latch, no dungeon finder group, the terminal
+    // boss done or in `skipped`, a later wing unfinished — DcWingContinueDecision.h),
+    // else nullptr. Judged for the wing Resolve() gives `bot`; `skipped` is the run's skipped boss entries
+    // (nullptr when the run has none to count). Does not latch: the caller does.
+    DungeonWing const* NextWing(Player* bot, std::unordered_set<uint32> const* skipped);
+
     // The wing token this run is in on ANY isolated split map: Resolve() on an
     // Explicit map, the wing owning the run owner's first listed boss on a
     // Proximity map (its list is already filtered to the wing), "" otherwise.
@@ -118,8 +127,17 @@ namespace DcRunWing
     bool Set(Player* bot, DungeonWing const& wing, Source source);
 
     // Drop a Fallback latch (never an Explicit/Lfg one) so the next Resolve
-    // re-reads where the party stands. `dc on` calls it before latching afresh.
+    // re-reads where the party stands. `dc on` calls it unless KeepsFallback says to
+    // stay.
     void ClearFallback(Player* bot);
+
+    // Whether a bare `dc on` keeps the Fallback latch instead of dropping it
+    // (DcWingContinueDecision.h, KeepsWing).
+    bool KeepsFallback(Player* bot);
+
+    // The wing of the dungeon `bot`'s dungeon finder group was formed for; nullptr
+    // for any other group, or when that dungeon is not a wing of this map.
+    DungeonWing const* QueuedWing(Player* bot);
 }
 
 #endif  // _PLAYERBOT_DCRUNWING_H

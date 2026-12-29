@@ -97,6 +97,9 @@ struct DungeonWingLayout
     // Explicit layouts: the wing token used when nothing chose one and the party
     // stands in no wing's region. Ignored by Proximity layouts.
     std::string defaultWing{};
+    // Explicit layouts: a run started by a bare `dc on` goes on into the next
+    // unfinished wing when it finishes its own (DcWingContinueDecision.h).
+    bool continueToNextWing{false};
 };
 
 class DungeonWingRegistry

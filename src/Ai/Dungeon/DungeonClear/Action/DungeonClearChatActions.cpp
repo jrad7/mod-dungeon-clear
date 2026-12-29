@@ -240,11 +240,13 @@ namespace
     }
 
     // Pick the run wing for `dc on [wing]` on an Explicit-select map (Blackrock
-    // Spire): a named wing latches Explicit; a bare `dc on` re-reads where the
-    // party stands (dropping any older fallback) and latches that, keeping an
-    // Explicit/LFG choice already made for this instance. `out` is the wing the
-    // run will clear, nullptr off such maps. False (after refusing) only for a
-    // name that is not a wing of this map.
+    // Spire, Blackrock Depths): a named wing latches Explicit; a bare `dc on`
+    // takes the wing a dungeon finder group queued for, else re-reads where the
+    // party stands (dropping any older fallback, unless KeepsFallback), moves on
+    // to the next wing when that one is finished (DcRunWing::NextWing) and latches
+    // the result. An Explicit/LFG choice already made for this instance stays.
+    // `out` is the wing the run will clear, nullptr off such maps. False (after
+    // refusing) only for a name that is not a wing of this map.
     bool PickRunWing(PlayerbotAI* botAI, Player* bot, std::string const& param,
                      DungeonWing const*& out)
     {
@@ -265,10 +267,17 @@ namespace
             out = wing;
             return true;
         }
-        DcRunWing::ClearFallback(bot);
+        if (DungeonWing const* queued = DcRunWing::QueuedWing(bot))
+            DcRunWing::Set(bot, *queued, DcRunWing::Source::Lfg);
+        if (!DcRunWing::KeepsFallback(bot))
+            DcRunWing::ClearFallback(bot);
         out = DcRunWing::Resolve(bot);
         if (out)
+        {
+            if (DungeonWing const* next = DcRunWing::NextWing(bot, nullptr))
+                out = next;
             DcRunWing::Set(bot, *out, DcRunWing::Source::Fallback);
+        }
         return true;
     }
 }
@@ -533,6 +542,12 @@ bool DcSkipAction::Execute(Event event)
     // Force the cached next-boss value to recompute on next call.
     context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
     std::optional<DungeonBossInfo> after = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
+
+    // The skipped boss was the last of its wing: a bare `dc on` goes on into the next.
+    if (!after.has_value())
+        if (DungeonWing const* next = DcRunWing::NextWing(bot, &skipped);
+            next && DcRunWing::Set(bot, *next, DcRunWing::Source::Fallback))
+            after = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
 
     if (after.has_value())
     {
