@@ -206,6 +206,15 @@ struct DcRunState
     uint32 musterRebuffIssuedMs = 0;  // getMSTime() the rebuff round was issued
     bool   musterRestOverride = false;
 
+    // === `dc fast` (leader-owned) ==================================================
+    // fastKeys: the preset keys fast set (bit i = DcFastModeDecision::kPreset[i]);
+    // fastOwner: the override-store key they were set under. Released by
+    // DcFastMode::Release before Reset() wipes this record.
+    bool       fastMode = false;
+    uint32     fastKeys = 0;
+    uint32     fastPrevPull = 0;  // pull setting to restore on `dc fast off`
+    ObjectGuid fastOwner;
+
     // === the run's no-progress clocks (leader-owned) ==============================
     // Two failsafes ask "has this run stopped moving?" and both read the same
     // three signals (DcRunProgress: an encounter completed, an anchor cleared,

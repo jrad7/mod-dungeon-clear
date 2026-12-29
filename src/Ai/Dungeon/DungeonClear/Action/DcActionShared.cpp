@@ -5,6 +5,7 @@
 
 #include "DungeonClearActions.h"
 #include "Ai/Dungeon/DungeonClear/Data/HealLeashRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFastMode.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "TestRun/DcTestRunManager.h"
@@ -274,6 +275,8 @@ namespace DcActionShared
         // and the two leader-fight latches (leader-combat-since / party-engaged) —
         // in lockstep. See DcRunState. The pull preference/bool + daze revoke below
         // are deliberately separate (their pre-run lifetime differs).
+        // The pull setting is reset to Dynamic below, so Release's restore value is unused.
+        DcFastMode::Release(DcRun::Of(ctx));
         DcRun::Of(ctx).Reset();
         if (bot)
         {
