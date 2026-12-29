@@ -6,9 +6,11 @@
 #ifndef _PLAYERBOT_DUNGEONCLEARACTIONS_H
 #define _PLAYERBOT_DUNGEONCLEARACTIONS_H
 
+#include <functional>
 #include <optional>
 
 #include "MovementActions.h"
+#include "MoveSplineInitArgs.h"
 #include "Position.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPbCompat.h"
@@ -91,19 +93,14 @@ protected:
                                 priority, lessDelay, backwards);
     }
 
-    // Pick a standoff point on a ring around `center`: the first candidate (from
-    // DungeonClearMath::StandoffCandidates, ordered bot-side first) that snaps to
-    // the navmesh (8yd), sits within `maxRadius` (2D) of the center, has VMAP line
-    // of sight to it (at a +2yd eye bump), and is PATHFIND_NORMAL-reachable from the
-    // bot. Writes the accepted point to (x,y,z) and returns true; false if none
-    // validate. Shared by the healer LOS reposition (ring around the hurt target)
-    // and the contribution-gated combat regroup (ring around the fight anchor), so
-    // both park a bot in the same validated band by one implementation.
-    // `leashCenter`/`leashRadius` (optional): also reject any point farther than
-    // leashRadius (2D) from leashCenter — see HealLeashRegistry.
-    bool FindStandoffPoint(Map* map, Position const& center, float ringRadius,
-                           float maxRadius, float& x, float& y, float& z,
-                           Position const* leashCenter = nullptr, float leashRadius = 0.0f);
+    bool UsableStandoff(Map* map, Position const& center, float maxRadius, float x, float y, float z);
+
+    // Snap and check one standoff candidate. Only write the destination when
+    // it is in range, safe, visible, within the optional leash and reachable.
+    bool CheckStandoffPoint(Map* map, Position const& center, Position const& candidate,
+                            float maxRadius, float& x, float& y, float& z,
+                            Position const* leashCenter = nullptr, float leashRadius = 0.0f,
+                            std::function<bool(Movement::PointsArray const&)> const& admit = {});
 
     // What one glide tick did, so the caller can layer its own stall/park
     // bookkeeping without the driver needing the context.
@@ -801,6 +798,11 @@ private:
     // freeze). Skip the move while already travelling toward within 3yd of it.
     Position _lastDest;
     bool     _lastDestValid = false;
+    // Don't restart the search at a previously rejected point while our
+    // alternative is still in flight toward the same fight.
+    Position _regroupAnchor;
+    std::optional<uint32> _regroupSpline;
+    bool _regroupStandoff = false;
 };
 
 // Healer-only, BOTH engines. Moves the healer to a point with line of sight AND

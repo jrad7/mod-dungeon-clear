@@ -7,6 +7,7 @@
 
 #include <cmath>
 
+#include "DcHealRoute.h"
 #include "DungeonClearMath.h"
 
 using DungeonClearMath::HealCandidate;
@@ -232,4 +233,228 @@ TEST(DungeonClearHealRepositionTest, LeashKeepsHealerOffTheBanquetFloor)
 TEST(DungeonClearHealRepositionTest, ZeroRadiusIsUnleashed)
 {
     EXPECT_TRUE(HealLeashRegistry::WithinLeash(0.0f, 0.0f, 0.0f, 500.0f, 500.0f));
+}
+
+namespace
+{
+    using G3D::Vector3;
+    constexpr auto clearSight = [](Vector3 const&) { return true; };
+}
+
+TEST(DungeonClearHealRepositionTest, SkipExposedSideOfRing)
+{
+    // Both stops can heal. The first path goes through an idle mob; the
+    // second gets into range on the other side of it.
+    Position const target(50, 0, 0, 0), healer(0, 0, 0, 0);
+    auto const ring = DungeonClearMath::StandoffCandidates(target, healer, 23.1f, 7);
+    auto const safe = std::find_if(ring.begin(), ring.end(), [](Position const& p)
+    {
+        return !DcHealRoute::EntersAggro({{0, 0, 0}, {p.GetPositionX(), p.GetPositionY(), 0}},
+                                          {25, 0, 0}, 8, 4, 50, clearSight);
+    });
+    ASSERT_NE(safe, ring.end());
+    EXPECT_EQ(safe, ring.begin() + 1);
+}
+
+TEST(DungeonClearHealRepositionTest, CloseOnTargetOnlyChecksTheWalkedRoute)
+{
+    std::vector<Vector3> path{{0, 0, 0}, {0, 15, 0}, {20, 15, 0}};
+    path.back() = DungeonClearMath::PointShortOfPathEnd(path, 5);
+    EXPECT_TRUE(DcHealRoute::EntersAggro(path, {8, 15, 0}, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(path, {20, 15, 0}, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(path, {7, 7, 0}, 5, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, HealFromTheFirstClearBendBeforeThePack)
+{
+    std::vector<Vector3> const path{{0, 0, 0}, {3, 0, 0}, {6, 0, 0}, {6, 4, 0}, {6, 15, 0}};
+    Vector3 const target(6, 20, 0), mob(6, 14, 0);
+    ASSERT_TRUE(DcHealRoute::EntersAggro(path, mob, 5, 4, 50, clearSight));
+    auto const reachable = [&](Vector3 const& p)
+    {
+        return !DcHealRoute::EntersAggro({path[0], path[2], p}, mob, 5, 4, 50, clearSight);
+    };
+    auto const stop = DcHealRoute::EarlierStop(path, target, 20, [](Vector3 const& p) { return p.y > 0; }, reachable);
+    ASSERT_TRUE(stop);
+    EXPECT_FLOAT_EQ(stop->x, 6.0f);
+    EXPECT_FLOAT_EQ(stop->y, 4.0f);
+    EXPECT_FLOAT_EQ(stop->z, 0.0f);
+    EXPECT_FALSE(DcHealRoute::EntersAggro({path[0], path[2], *stop}, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({path[0], path[4], *stop}, mob, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EarlierStop(path, target, 15, clearSight, reachable));
+}
+
+TEST(DungeonClearHealRepositionTest, UnsafeShortcutDoesNotHideALaterSafeStop)
+{
+    std::vector<Vector3> const path{{0, 0, 0}, {3, 1, 0}, {4, 1, 0}, {5, 1, 0}};
+    Vector3 const mob(1, 3, 0);
+    auto const stop = DcHealRoute::EarlierStop(path, {6, 0, 0}, 10, clearSight, [&](Vector3 const& p)
+    {
+        Vector3 const bend = p.x == 3 ? mob : Vector3(1, 0, 0);
+        return !DcHealRoute::EntersAggro({path.front(), bend, p}, mob, 1, 4, 50, clearSight);
+    });
+    ASSERT_TRUE(stop);
+    EXPECT_FLOAT_EQ(stop->x, 4.0f);
+    EXPECT_FLOAT_EQ(stop->y, 1.0f);
+    EXPECT_FLOAT_EQ(stop->z, 0.0f);
+}
+
+TEST(DungeonClearHealRepositionTest, DoorwayAtEitherEdgeOfNoticeRange)
+{
+    for (float span : {5.0f, 6.0f})
+    {
+        std::vector<Vector3> const path{{-span, 0, 0}, {span, 0, 0}};
+        for (float side : {-1.0f, 1.0f})
+        {
+            EXPECT_TRUE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 5, 4, 50,
+                                                 [side](Vector3 const& p) { return side * p.x > 4.6f; }));
+            EXPECT_FALSE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 5, 4, 50,
+                                                  [side](Vector3 const& p) { return side * p.x >= 5.0f; }));
+        }
+    }
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupRetriesWhenStockReroutesThroughAPack)
+{
+    using DcHealRoute::MoveResult;
+    Vector3 const ring[] = {{8, 0, 0}, {0, 8, 0}};
+    Vector3 const mob(4, 3, 0);
+    Vector3 destination;
+    auto probe = [&](Vector3 const& point)
+    {
+        destination = point;
+        return !DcHealRoute::EntersAggro({{0, 0, 0}, point}, mob, 2, 4, 50, clearSight);
+    };
+    auto launch = [&](bool)
+    {
+        Vector3 const bend = destination.x > 0 ? mob : Vector3(0, 3, 0);
+        bool const exposed = DcHealRoute::EntersAggro({{0, 0, 0}, bend, destination}, mob, 2, 4, 50, clearSight);
+        return exposed ? MoveResult::Unsafe : MoveResult::Moving;
+    };
+    ASSERT_TRUE(DcHealRoute::TryRegroup(ring, probe, launch, [] { return false; }));
+    EXPECT_TRUE(destination == ring[1]);
+
+    // A throttle is not an unsafe launch. Don't bypass it with another move.
+    EXPECT_FALSE(DcHealRoute::TryRegroup(ring, probe, [](bool) { return MoveResult::Yield; }, [] { return false; }));
+    EXPECT_TRUE(destination == ring[0]);
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupTriesTheShortenedApproachAfterTheLastRejection)
+{
+    using DcHealRoute::MoveResult;
+    Vector3 const ring[] = {{0, 8, 0}};
+    auto launch = [](bool sampled) { return sampled ? MoveResult::Unsafe : MoveResult::Moving; };
+    EXPECT_TRUE(DcHealRoute::TryRegroup(ring, clearSight, launch, [] { return true; }));
+    EXPECT_FALSE(DcHealRoute::TryRegroup(ring, clearSight, launch, [] { return false; }));
+}
+
+TEST(DungeonClearHealRepositionTest, RecheckRegroupAfterPatrolOrDestinationChange)
+{
+    Vector3 const points[] = {{-10, 0, 0}, {0, 0, 0}, {10, 0, 0}, {10, 8, 0}};
+    Vector3 patrol(8, 6, 0);
+    bool hot = false, sight = true;
+    auto usable = [&](Vector3 const& end) { return !hot && sight && end.y == 8; };
+    auto safe = [&](std::span<Vector3 const> path, Vector3 const* origin)
+    {
+        return !DcHealRoute::EntersAggro(path, patrol, 1, 4, 50, clearSight, origin);
+    };
+    auto remaining = [&]() { return DcHealRoute::CheckRemaining(points, 1, 3, 0.5f, false, usable, safe); };
+    ASSERT_TRUE(DcHealRoute::CheckRemaining(points, 0, 3, 0, false, usable, safe));
+    patrol = {8, 0, 0};  // crossed the current leg, ahead of the healer
+    EXPECT_FALSE(remaining());
+    patrol = {10, 4, 0}; // or a later leg
+    EXPECT_FALSE(remaining());
+    patrol = {2, 0, 0};  // already behind the healer, not a reason to stop
+    EXPECT_TRUE(remaining());
+    hot = true;
+    EXPECT_FALSE(remaining());
+    hot = false;
+    sight = false;
+    EXPECT_FALSE(remaining());
+}
+
+TEST(DungeonClearHealRepositionTest, RecheckOnlyTheUnwalkedCurve)
+{
+    Vector3 const controls[] = {{-12, 8, 0}, {-4, 0, 0}, {4, 0, 0}, {12, 8, 0}};
+    auto safe = [](std::span<Vector3 const> path, Vector3 const* origin)
+    {
+        return !DcHealRoute::EntersAggro(path, {0, -1, 0}, 0.5f, 4, 50, clearSight, origin);
+    };
+    EXPECT_FALSE(DcHealRoute::CheckRemaining(controls, 1, 2, 0.25f, true, clearSight, safe));
+    EXPECT_TRUE(DcHealRoute::CheckRemaining(controls, 1, 2, 0.75f, true, clearSight, safe));
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupSplineCanBowIntoAnIdlePack)
+{
+    // The walked chord clears the mob by half a yard. The two tangents
+    // bend the midpoint one yard toward it. Neither virtual point is walked.
+    Vector3 const controls[] = {{-12, 8, 0}, {-4, 0, 0}, {4, 0, 0}, {12, 8, 0}};
+    auto const chord = std::span(controls).subspan(1, 2);
+    Vector3 const mob(0, -5.5f, 0);
+    auto const curve = DcHealRoute::SampleCurve(controls);
+    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, mob, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {0, -6.5f, 0}, 5, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupOutsideActualRadiusCannotClaimEscape)
+{
+    Vector3 const controls[] = {{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {2, 4, 0}, {2, 4, 0}};
+    auto const curve = DcHealRoute::SampleCurve(controls);
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, {0, -5.1f, 0}, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {-4, 0, 0}, 5, 4, 50, clearSight));
+
+    Vector3 const wide[] = {{-1, 20.1f, 0}, {0, 20.1f, 0}, {4, 20.1f, 0}, {4, 24.1f, 0}, {4, 24.1f, 0}};
+    EXPECT_TRUE(DcHealRoute::EntersAggro(DcHealRoute::SampleCurve(wide), {0, 0, 0}, 20, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, RegroupCurveRoundsCoverWhileChordStaysHidden)
+{
+    Vector3 const controls[] = {{4.25f, 15, 0}, {0.25f, 15, 0}, {0.25f, 19, 0}, {4.25f, 19, 0}};
+    auto const chord = std::span(controls).subspan(1, 2);
+    auto const curve = DcHealRoute::SampleCurve(controls);
+    auto const aroundWall = [](Vector3 const& p) { return p.x < 0; };
+    EXPECT_FALSE(DcHealRoute::EntersAggro(chord, {0, 0, 0}, 20, 4, 50, aroundWall));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(curve, {0, 0, 0}, 20, 4, 50, aroundWall));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(curve, {0, 0, 0}, 20, 4, 50,
+                                          [](Vector3 const& p) { return p.x < -0.3f; }));
+}
+
+TEST(DungeonClearHealRepositionTest, GrazingContactBetweenWaypoints)
+{
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{-5.5f, 4.99f, 0}, {5.5f, 4.99f, 0}},
+                                         {0, 0, 0}, 5, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro({{-5.5f, 5, 0}, {5.5f, 5, 0}},
+                                          {0, 0, 0}, 5, 4, 50, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, WallAndDifferentFloorDoNotBlockHealing)
+{
+    std::vector<Vector3> const path{{-12, 0, 0}, {12, 0, 0}};
+    EXPECT_FALSE(DcHealRoute::EntersAggro(path, {0, 0, 6}, 10, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 10, 4, 50,
+                                          [](Vector3 const&) { return false; }));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(path, {0, 0, 0}, 10, 4, 50,
+                                         [](Vector3 const& p) { return p.x > 7; }));
+}
+
+TEST(DungeonClearHealRepositionTest, DetectOnlyWhereSightAndHeightOverlap)
+{
+    std::vector<Vector3> const ramp{{0, 0, 10}, {10, 0, 0}};
+    EXPECT_FALSE(DcHealRoute::EntersAggro(ramp, {0, 0, 0}, 20, 4, 5, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro(ramp, {0, 0, 0}, 20, 4, 6.1f, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{3, 0, 6}, {3, 0, 4}}, {0, 0, 0}, 10, 4, 50, clearSight));
+    EXPECT_FALSE(DcHealRoute::EntersAggro({{3, 0, 6}, {3, 0, 4}}, {0, 0, 0}, 10, 4, 3, clearSight));
+}
+
+TEST(DungeonClearHealRepositionTest, EscapeIsNotPermissionToReenter)
+{
+    Vector3 const mob(0, 0, 0);
+    EXPECT_FALSE(DcHealRoute::EntersAggro({{3, 0, 0}, {4, 0, 0}, {7, 0, 0}}, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{3, 0, 0}, {7, 0, 0}, {3, 0, 0}}, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{3, 0, 0}, {1, 0, 0}}, mob, 5, 4, 50, clearSight));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{3, 0, 0}, {7, 0, 0}}, mob, 5, 4, 50,
+                                         [](Vector3 const& p) { return p.x > 3.5f; }));
+    EXPECT_TRUE(DcHealRoute::EntersAggro({{3, 0, 0}, {8, 0, 0}}, mob, 10, 4, 50,
+                                         [](Vector3 const& p) { return p.x < 4 || p.x > 6; }));
 }

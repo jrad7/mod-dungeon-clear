@@ -59,7 +59,7 @@ namespace DungeonClearMath
     // re-grounds via navmesh snap. With a degenerate bot-on-center input the bias
     // direction falls back to +X. Nothing here is heal-specific: the healer LOS
     // reposition and the contribution-gated combat regroup both sample a role-range
-    // ring around a fight anchor with it (see DcActionShared::FindStandoffPoint).
+    // ring around a fight anchor with it (see DcMovementAction::CheckStandoffPoint).
     std::vector<Position> StandoffCandidates(Position const& center,
                                              Position const& bot,
                                              float standoffRadius,
