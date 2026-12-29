@@ -48,6 +48,21 @@ namespace DcBossOrdering
                BossOrderKey(info) <= *floor;
     }
 
+    // An objective whose own door is shut is not passed, whatever is dead behind it: the way on needs it. True if
+    // there was one.
+    template <class IsShut>
+    bool HoldAtShutDoors(std::vector<DungeonBossInfo>& bosses, IsShut const& isShut)
+    {
+        bool held = false;
+        for (DungeonBossInfo& info : bosses)
+            if (info.passedWithBoss && info.passedDoorEntry && isShut(info.passedDoorEntry))
+            {
+                info.passedWithBoss = false;
+                held = true;
+            }
+        return held;
+    }
+
     // From the encounter-ordered candidate list, pick the boss to head toward.
     // `stickyEntry` is the boss chosen on the previous computation;
     // `stickyEncounterIndex` is its order key (BossOrderKey) when `haveStickyIndex`

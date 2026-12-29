@@ -54,6 +54,10 @@ struct DungeonBossInfo
     // for one that stands for no boss of its own and that nothing later needs (DcBossOrdering::ProgressFloor).
     bool passedWithBoss{false};
 
+    // With passedWithBoss: the door (GO entry) this objective opens. While it is shut ahead of the
+    // party the objective is not passed.
+    uint32 passedDoorEntry{0};
+
     // Objective only: optional creature whose presence (alive) also satisfies
     // the objective — e.g. the real boss has spawned as a result of the event.
     uint32 gateEntry{0};

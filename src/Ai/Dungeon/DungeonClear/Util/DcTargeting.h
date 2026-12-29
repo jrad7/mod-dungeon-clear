@@ -255,8 +255,12 @@ public:
     static bool ResetCompletionLatchesForNewInstance(Player* bot, AiObjectContext* context);
     // DcBossOrdering::ProgressFloor over the instance's kill mask and done states.
     static std::optional<uint32> ProgressFloor(Player* bot, std::vector<DungeonBossInfo> const& bosses);
-    // For `dc on`: a committed target the party is already past (a status request can set one) is let go.
-    // Does nothing unless an objective is passed, so nothing in a dungeon whose roster opted none in.
+    // DcBossOrdering::HoldAtShutDoors on the live doors, for a party outside the run wing. A door that is not loaded
+    // counts as open.
+    static bool HoldAtShutDoors(Player* bot, std::vector<DungeonBossInfo>& bosses);
+    // For `dc on`: a committed target the party is already past (a status request can set one) is let go, and so is
+    // any target while a shut door holds the party outside.
+    // Does nothing unless an objective is passed or held, so nothing in a dungeon whose roster opted none in.
     static void ForgetPassedCommit(Player* bot, AiObjectContext* context);
 
     // --- Pull-back bosses (BossPullbackRegistry) --------------------------

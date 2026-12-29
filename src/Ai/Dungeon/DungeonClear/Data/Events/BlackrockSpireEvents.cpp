@@ -650,9 +650,15 @@ void RegisterBlackrockSpireRoster(std::vector<BossRosterPatch>& t)
                       STADIUM_MUSTER_X, STADIUM_MUSTER_Y, STADIUM_MUSTER_Z, /*arriveRadius*/ 4.0f,
                       /*gateEntry*/ 0, /*hook*/ 0, EVENT_BLACKROCK_STADIUM),
     };
-    // Their doors stay open, and each has a boss row at its key that holds the start while that boss lives.
+    // Each has a boss row at its key that holds the start while that boss lives. The instance saves the hall's and
+    // Emberseer's doors, but not the Dragonspine Door: where the world DB spawns it shut (mod-individual-progression's
+    // SQL without its code) it is shut again after an unload, and only its objective opens it.
     for (DungeonBossInfo& anchor : p.add)
+    {
         anchor.passedWithBoss = anchor.kind == DungeonAnchorKind::Objective;
+        if (anchor.entry == OBJ(OBJ_DRAGONSPINE_DOOR))
+            anchor.passedDoorEntry = GO_DRAGONSPINE_DOOR;
+    }
     t.push_back(std::move(p));
 }
 

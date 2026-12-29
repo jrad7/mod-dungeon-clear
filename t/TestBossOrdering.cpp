@@ -223,6 +223,19 @@ TEST(DcBossOrderingTest, AnObjectiveOnTheWayOnIsStillFirst)
     EXPECT_EQ(FreshPast(cands, 0)->entry, 1u);
 }
 
+TEST(DcBossOrderingTest, AnObjectiveIsNotPassedWhileItsDoorIsShut)
+{
+    constexpr uint32 DOOR = 500;
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 0), O(3, 1)};
+    cands[0].passedDoorEntry = DOOR;
+
+    DcBossOrdering::HoldAtShutDoors(cands, [](uint32) { return false; });
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 3u);
+
+    DcBossOrdering::HoldAtShutDoors(cands, [](uint32 entry) { return entry == DOOR; });
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 1u);
+}
+
 TEST(DcBossOrderingTest, OnlyPassedObjectivesLeftAreStillWalked)
 {
     std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 1)};

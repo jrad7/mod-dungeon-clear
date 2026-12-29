@@ -269,8 +269,12 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
                 break;
             }
 
-    std::optional<uint32> const floor =
-        haveStickyIndex ? std::nullopt : DcTargeting::ProgressFloor(bot, bosses);
+    std::optional<uint32> floor;
+    if (!haveStickyIndex)
+    {
+        floor = DcTargeting::ProgressFloor(bot, bosses);
+        DcTargeting::HoldAtShutDoors(bot, cands);
+    }
     std::optional<DungeonBossInfo> pick =
         DcBossOrdering::PickTarget(cands, stickyEntry, stickyEncounterIndex, haveStickyIndex, floor);
 

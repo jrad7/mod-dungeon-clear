@@ -612,6 +612,38 @@ TEST(DcRunWingTest, ANewUbrsRunAfterAWipeGoesOnFromTheLastDeadBoss)
     EXPECT_EQ(FirstPick(UbrsList(), emberseerAndSolakar | (1u << 11) | (1u << 12)).entry, 10363u);
 }
 
+// With mod-individual-progression's SQL but not its code, the Dragonspine Door is shut again after the instance unloads.
+TEST(DcRunWingTest, ANewUbrsRunOpensTheDragonspineDoorAgainWhenItIsShut)
+{
+    std::vector<DungeonBossInfo> ubrs = UbrsList();
+    std::vector<uint32> asked;
+    EXPECT_TRUE(DcBossOrdering::HoldAtShutDoors(
+        ubrs, [&asked](uint32 entry) { asked.push_back(entry); return true; }));
+    EXPECT_EQ(asked, std::vector<uint32>{DcBlackrockSpire::GO_DRAGONSPINE_DOOR});
+    EXPECT_EQ(FirstPick(ubrs, 1u << 9).name, "Dragonspine Door");
+    EXPECT_EQ(FirstPick(ubrs, (1u << 9) | (1u << 11)).name, "Dragonspine Door");
+}
+
+// The shut door holds a party outside the ubrs region only: one that comes back inside it is not sent down to a door
+// behind it (DcTargeting::HoldAtShutDoors).
+TEST(DcRunWingTest, TheUbrsRegionBeginsAtTheDragonspineDoor)
+{
+    auto const inside = [](float x, float y, float z)
+    {
+        char const* region = DcNavPenaltyRegistry::WingRegionAt(BRS, x, y, z);
+        return region && std::string("ubrs") == region;
+    };
+    EXPECT_FALSE(inside(78.5f, -225.0f, 49.8f)) << "instance portal";
+    EXPECT_FALSE(inside(105.0f, -320.0f, 65.5f)) << "the door event's stand point";
+    EXPECT_FALSE(inside(121.4f, -316.7f, 71.0f)) << "landing in front of the door";
+    EXPECT_FALSE(inside(-22.6f, -486.2f, 90.8f)) << "Wyrmthalak, the end of the lower wing";
+    EXPECT_TRUE(inside(131.0f, -318.0f, 71.0f)) << "just inside the door";
+    EXPECT_TRUE(inside(124.8f, -298.0f, 70.9f)) << "rune room 3";
+    EXPECT_TRUE(inside(144.4f, -258.0f, 95.7f)) << "Emberseer's room";
+    EXPECT_TRUE(inside(109.1f, -310.0f, 107.2f)) << "upper floor above the door";
+    EXPECT_TRUE(inside(118.0f, -420.0f, 111.0f)) << "Blackrock Stadium";
+}
+
 TEST(DcRunWingTest, OnlyUbrsObjectivesOptInToBeingPassed)
 {
     for (BossRosterPatch const& patch : BossRosterRegistry::AllPatches())
