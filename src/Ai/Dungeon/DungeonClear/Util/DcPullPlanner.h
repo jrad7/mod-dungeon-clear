@@ -97,8 +97,12 @@ public:
     // cleared route behind is too short (e.g. the first pull near the entrance) it
     // falls back to the long-path route behind the tank, then the last pull's camp,
     // then a straight line back along the short trail or away from the target,
-    // snapped to the navmesh. The last two must clear `safeRadius`; if neither does,
-    // the camp is the end of the short trail or the tank's own spot.
+    // snapped to the navmesh. The last two may not be a long walk away. The last pull's
+    // camp must clear `safeRadius` and may not be closer to the target than the tank is.
+    // If no point on the line clears it, the roomiest one is used when it beats the end of
+    // the short trail or the tank's own spot by a few yards; otherwise that spot is the
+    // camp. On a ranged pull, a point out of the target's sight then goes before a roomier
+    // one in it. A point nearer to the target than both the tank and that spot is skipped.
     // Returns nullopt only when there is no usable position at all (no bot/target).
     // The chosen point's clearance is written to `clearanceOut` (FLT_MAX when no
     // other pack exists) and how far back it sits to `dragOut`, for the plan log.

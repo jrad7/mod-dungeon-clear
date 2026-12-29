@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "G3D/Vector3.h"
@@ -1312,6 +1313,51 @@ namespace DungeonClearMath
             nearest = std::min(nearest, camp.GetExactDist2d(&h));
         }
         return nearest;
+    }
+
+    // Is the camp closer to the target than the tank is? CampClearance leaves the
+    // target's own pack out, so such a camp can pass as clear with the party waiting
+    // passive right beside that pack.
+    inline bool CloserToTarget(Position const& camp, Position const& tank, Position const& target)
+    {
+        return camp.GetExactDist2d(&target) < tank.GetExactDist2d(&target);
+    }
+
+    // May the last pull's camp be used again?
+    inline bool LastCampUsable(Position const& camp, Position const& tank,
+                               Position const& target, float clear, float safeRadius,
+                               float minDrag, float maxDrag)
+    {
+        float const drag = tank.GetExactDist(&camp);
+        return drag >= minDrag && drag <= maxDrag && clear >= safeRadius &&
+               !CloserToTarget(camp, tank, target);
+    }
+
+    // How much more room a projected camp that misses safeRadius must have than the
+    // spot it replaces. The clearance ignores walls and nobody walked there, so a
+    // yard or two is not worth the drag.
+    inline constexpr float ProjectedCampMinGain = 5.0f;
+
+    struct ProjectedCamp
+    {
+        float clear = 0.0f;
+        bool cover = false;  // ranged pull, and out of the target's sight
+    };
+
+    // Is a projected camp worth its path checks? One that clears safeRadius always is.
+    // Any other must have ProjectedCampMinGain more room than the fallback spot and not
+    // give up its cover, and be better than the best so far: cover first, then room.
+    inline bool ProjectedCampBeats(ProjectedCamp const& camp,
+                                   std::optional<ProjectedCamp> const& bestSoFar,
+                                   ProjectedCamp const& fallback, float safeRadius)
+    {
+        if (camp.clear >= safeRadius)
+            return true;
+        if (camp.clear < fallback.clear + ProjectedCampMinGain || (fallback.cover && !camp.cover))
+            return false;
+        if (!bestSoFar || camp.cover != bestSoFar->cover)
+            return !bestSoFar || camp.cover;
+        return camp.clear > bestSoFar->clear;
     }
 
     // ---- off-line rejoin rung (DungeonClearAdvanceAction) -------------------
