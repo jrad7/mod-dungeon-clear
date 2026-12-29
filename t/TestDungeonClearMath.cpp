@@ -3633,6 +3633,29 @@ TEST(DungeonClearSpreadGateTest, ACampTheTankLeftBehindIsStale)
     EXPECT_FALSE(DungeonClearMath::CampAnchorIsStale(500.0f, 0.0f));
 }
 
+// tr-20261222-222309-1: camp 28yd from the tank, PartyMaxSpread 25, backstop 60.
+TEST(DungeonClearPullRangeTest, MemberWithTheTankPassesFromAFarCamp)
+{
+    EXPECT_FALSE(DungeonClearMath::OutOfPullRange(0.0f, 28.0f, 25.0f, 60.0f));
+}
+
+TEST(DungeonClearPullRangeTest, MemberAtTheCampPassesInsideTheBackstop)
+{
+    EXPECT_FALSE(DungeonClearMath::OutOfPullRange(26.0f, 4.0f, 25.0f, 60.0f));
+    EXPECT_TRUE(DungeonClearMath::OutOfPullRange(61.0f, 4.0f, 25.0f, 60.0f));
+}
+
+TEST(DungeonClearPullRangeTest, MemberNearNeitherIsOut)
+{
+    EXPECT_TRUE(DungeonClearMath::OutOfPullRange(26.0f, 26.0f, 25.0f, 60.0f));
+}
+
+TEST(DungeonClearPullRangeTest, WithoutACampOnlyTheTankCounts)
+{
+    EXPECT_FALSE(DungeonClearMath::OutOfPullRange(25.0f, 25.0f, 25.0f, 0.0f));
+    EXPECT_TRUE(DungeonClearMath::OutOfPullRange(25.1f, 25.1f, 25.0f, 0.0f));
+}
+
 // tr-20261018-230400-9: the fight carried the tank 22yd from a sleeping Emperor
 // (sphere 28.3) and woke the room.
 TEST(DungeonClearRoomTrashTest, NoChaseIntoASleepingBossSphere)

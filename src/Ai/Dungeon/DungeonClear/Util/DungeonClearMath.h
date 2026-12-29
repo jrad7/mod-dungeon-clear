@@ -1672,12 +1672,24 @@ namespace DungeonClearMath
     }
 
     // A pull-mode camp the tank has left further behind than any live camp may sit
-    // (maxTankGap: PartyMaxSpread + the largest legitimate standoff). No member can
-    // be inside PartyMaxSpread of it and inside maxTankGap of the tank at once, so a
-    // spread gate anchored on it can never pass. 0 = no backstop, nothing is stale.
+    // (maxTankGap: PartyMaxSpread + the largest legitimate standoff). Such a camp
+    // says nothing about where the party should be. 0 = no backstop, nothing is stale.
     inline bool CampAnchorIsStale(float tankToCamp, float maxTankGap)
     {
         return maxTankGap > 0.0f && tankToCamp > maxTankGap;
+    }
+
+    // The between-pulls spread test; distToAnchor is distToTank when there is no
+    // camp. A member with the tank always passes: stranded recovery lands members
+    // there, and a camp may sit further than maxSpread from the tank, so demanding
+    // the camp too leaves the tank waiting for good.
+    inline bool OutOfPullRange(float distToTank, float distToAnchor, float maxSpread,
+                               float maxTankGap)
+    {
+        if (distToTank <= maxSpread)
+            return false;
+        return distToAnchor > maxSpread ||
+               (maxTankGap > 0.0f && distToTank > maxTankGap);
     }
 
     // A stock chase toward `target` while a room-aggro boss still sleeps and its
