@@ -25,6 +25,7 @@
 #include "Map.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -1242,6 +1243,66 @@ namespace
     constexpr uint32 DC_ASSIST_REFUSED_GIVE_UP_MS = 5 * 1000;
     constexpr uint32 DC_ASSIST_GIVEN_UP_MS = 60 * 1000;
 
+    // A navmesh path can leave the collision floor: beside the Shadowfang Keep
+    // courtyard stairs it slopes through the floor onto the terrain 2.6 yd below.
+    // Sample the bot's spline every yard from where it stands. Refuse it if the
+    // floor is far from the path or its distance jumps between samples, which also
+    // catches a drop shorter than the search band. Water needs no floor.
+    bool SplineStaysOnFloor(Player const* bot)
+    {
+        constexpr float maxOffset = 1.5f;
+        constexpr float maxOffsetJump = 1.0f;
+        auto const& spline = bot->movespline->_Spline();
+        Map* map = bot->GetMap();
+        uint32 const phase = bot->GetPhaseMask();
+        float const height = bot->GetCollisionHeight();
+        std::optional<float> lastOffset = 0.0f; // the spline starts where the bot stands
+        for (int i = spline.first(); i < spline.last(); ++i)
+        {
+            G3D::Vector3 const& from = spline.getPoint(i);
+            G3D::Vector3 const& to = spline.getPoint(i + 1);
+            uint32 const samples = std::max<uint32>(1, uint32(std::ceil((to - from).length())));
+            for (uint32 s = 1; s <= samples; ++s)
+            {
+                G3D::Vector3 const p = from.lerp(to, float(s) / samples);
+                if (map->GetLiquidData(phase, p.x, p.y, p.z, height, {}).Status & MAP_LIQUID_STATUS_IN_CONTACT)
+                {
+                    lastOffset.reset();
+                    continue;
+                }
+                float const offset = map->GetHeight(phase, p.x, p.y, p.z + maxOffset, true, 2.0f * maxOffset) - p.z;
+                if (std::fabs(offset) > maxOffset || (lastOffset && std::fabs(offset - *lastOffset) > maxOffsetJump))
+                    return false;
+                lastOffset = offset;
+            }
+        }
+        return true;
+    }
+
+    // A mob can stand where no floor leads, such as inside the Shadowfang Keep
+    // courtyard stairs, and the path stock movement picks toward it can take the
+    // bot under the floor. Launch the move, then stop it if its spline leaves the
+    // floor.
+    enum class FloorMove { NotMoved, Moving, LeftFloor };
+
+    template <typename Move>
+    FloorMove MoveStayingOnFloor(Player* bot, Move&& move)
+    {
+        // A cast that prevents movement would launch the spline later, unchecked.
+        if (bot->IsMovementPreventedByCasting())
+            return FloorMove::NotMoved;
+        uint32 const lastSpline = bot->movespline->GetId();
+        if (!move())
+            return FloorMove::NotMoved;
+        if (bot->movespline->GetId() == lastSpline || bot->GetVehicle() || bot->GetTransport() ||
+            bot->IsFlying() || bot->isSwimming() || SplineStaysOnFloor(bot))
+            return FloorMove::Moving;
+        // The move's hold stays armed: it paces the next try, as for any move.
+        bot->GetMotionMaster()->Clear(); // or the point generator relaunches the path
+        bot->StopMoving();
+        return FloorMove::LeftFloor;
+    }
+
     // The mob the PARTY is actually fighting, for a follower to assist onto. The old
     // lookup only considered the LEADER's attacker list + victim — which is EMPTY
     // whenever the pack is ranged, or the mobs fixated a DPS instead of the tank, so
@@ -1509,10 +1570,13 @@ bool DungeonClearAssistCampActionBase::Execute(Event /*event*/)
             ? MovementPriority::MOVEMENT_COMBAT
             : MovementPriority::MOVEMENT_NORMAL;
 
-    bool const closing =
-        DcMoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(),
-               target->GetPositionZ(), /*idle*/ false, /*react*/ false,
-               /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    // A refused move leaves the give-up clock below running.
+    bool const closing = MoveStayingOnFloor(bot, [&]
+    {
+        return DcMoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(),
+                        target->GetPositionZ(), /*idle*/ false, /*react*/ false,
+                        /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    }) == FloorMove::Moving;
 
     DC_PULL_TRACE("[DC:{}] assist camp: no-LOS, closing on mob {} ({:.1f}yd, prio={}, "
                   "moved={})", bot->GetName(), target->GetGUID().ToString(), dist,
@@ -1987,6 +2051,8 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
     Group* group = bot->GetGroup();
     if (!group)
         return false;
+    DcApproachState& approach = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get();
+    uint32 const now = getMSTime();
 
     // Nearest hostile attacking an in-combat groupmate (the pack a follower pulled
     // around the corner), plus the nearest in-combat member as a fallback move-to
@@ -2006,7 +2072,8 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
             continue;
 
         float const md = bot->GetExactDist2d(member);
-        if (!nearestFighter || md < bestFighterDist)
+        if ((!nearestFighter || md < bestFighterDist) &&
+            !approach.AssistGivenUp(member->GetGUID(), now))
         {
             nearestFighter = member;
             bestFighterDist = md;
@@ -2037,6 +2104,9 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
             if (!a || !a->IsAlive() || a->GetMapId() != bot->GetMapId())
                 continue;
             if (!bot->IsValidAttackTarget(a))
+                continue;
+            // Given up as unreachable on the floor; still fought once in sight.
+            if (approach.AssistGivenUp(a->GetGUID(), now) && !bot->IsWithinLOSInMap(a))
                 continue;
             float const d = bot->GetExactDist2d(a);
             if (target && d >= bestTargetDist)
@@ -2152,9 +2222,17 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
     // tick this rung did not use, and claiming it anyway is what let the co-located
     // case above spin forever; the same claim on any other refusal (no path, a
     // duplicate order) would sit on the ladder just as hard.
-    return DcMoveTo(moveTo->GetMapId(), moveTo->GetPositionX(), moveTo->GetPositionY(),
-                    moveTo->GetPositionZ(), /*idle*/ false, /*react*/ false,
-                    /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    FloorMove const move = MoveStayingOnFloor(bot, [&]
+    {
+        return DcMoveTo(moveTo->GetMapId(), moveTo->GetPositionX(), moveTo->GetPositionY(),
+                        moveTo->GetPositionZ(), /*idle*/ false, /*react*/ false,
+                        /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    });
+    // No floor leads to it from here: give it up as the follower close does, so
+    // this rung yields to the driving ladder instead of retrying the same path.
+    if (move == FloorMove::LeftFloor)
+        approach.GiveUpAssist(moveTo->GetGUID(), now, DC_ASSIST_GIVEN_UP_MS);
+    return move == FloorMove::Moving;
 }
 
 namespace
