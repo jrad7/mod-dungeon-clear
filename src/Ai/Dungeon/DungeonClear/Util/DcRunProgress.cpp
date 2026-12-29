@@ -21,8 +21,8 @@
 namespace
 {
     // Progress epsilon (yards): the tank must close on the next anchor by at least
-    // this much versus its closest-ever approach to count as progress. Matches the
-    // harness livelock net so the two agree on what "closing distance" means.
+    // this much versus its closest approach to count as progress. Same epsilon as
+    // the harness livelock net.
     constexpr float DC_PROGRESS_EPSILON_YD = 1.0f;
 }
 

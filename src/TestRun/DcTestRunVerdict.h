@@ -7,6 +7,7 @@
 #define _PLAYERBOT_DCTESTRUNVERDICT_H
 
 #include <cstdint>
+#include <unordered_map>
 
 // Pure verdict kernel for the automated dungeon test harness (`.dc test`).
 // Each monitoring tick the manager distills the live run into an Observation
@@ -110,7 +111,7 @@ namespace DcTestRun
 
     // The no-progress clock, with the EVENT PROGRESS SEQUENCE folded in. The
     // harness decides per tick whether the run visibly progressed (a kill, an
-    // anchor, the combat picture moving, the tank closing on its target) and
+    // anchor, the tank's victim at a new low, the tank closing on its target) and
     // passes that as `progressed`; `eventSeq` is the leader's
     // DcRunState::eventProgressSeq, which a long scripted event bumps on its own
     // headway (chess: each move, piece death, phase change). A CHANGE in it
@@ -134,6 +135,48 @@ namespace DcTestRun
             else
                 sinceMs += dtMs;
             return progressed;
+        }
+    };
+
+    // Whether the tank's fight is getting anywhere: its victim reached a new low
+    // in health. Picking a victim, dropping it, or a combat flag that comes and
+    // goes proves nothing by itself: a tank next to a boss it cannot hurt yet can
+    // do all three for hours. The low is kept per victim, so a pack that leashes
+    // home and is pulled again counts only once a member is below where the last
+    // try got it, also when the tank swaps between them.
+    struct FightProgress
+    {
+        std::unordered_map<std::uint64_t, std::uint32_t> lowHpPct;
+
+        // `victimId` 0 = no victim this tick.
+        bool Step(std::uint64_t victimId, std::uint32_t hpPct)
+        {
+            if (!victimId)
+                return false;
+            auto const [low, first] = lowHpPct.try_emplace(victimId, hpPct);
+            if (first || hpPct >= low->second)
+                return false;
+            low->second = hpPct;
+            return true;
+        }
+    };
+
+    // Whether the tank is closing on its target: nearer to that anchor than ever
+    // before, by more than `epsilonYd`. One best per anchor: distance to a NEW
+    // anchor is unrelated to the best held for the old one, and a target that
+    // flips between two anchors must not start over each time.
+    struct ClosestApproach
+    {
+        std::unordered_map<std::uint32_t, float> bestYd;
+
+        // The first sight of an anchor counts.
+        bool Step(std::uint32_t anchor, float distYd, float epsilonYd)
+        {
+            auto const [best, first] = bestYd.try_emplace(anchor, distYd);
+            if (!first && distYd >= best->second - epsilonYd)
+                return false;
+            best->second = distYd;
+            return true;
         }
     };
 

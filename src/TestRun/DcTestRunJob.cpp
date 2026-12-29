@@ -2105,35 +2105,16 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // bosses — or on the way to the first one, where the clock starts at
         // zero and nothing has been killed yet.
         //
-        // What counts is that something CHANGES, never that some state holds.
-        // "In combat" held true is the signature of the phantom-combat
-        // ghost-flag deadlock, so counting combat itself as progress would make
-        // that bug undetectable by construction — the run would sit in a dead
-        // fight forever and the watchdog would call it healthy the whole time.
-        //
-        // So compare this tick's combat picture against last tick's:
-        //
-        //   entering or leaving combat — a pack pulled, or a pack died.
-        //   a different victim         — one mob down, on to the next.
-        //   the victim's health moved  — the fight itself is progressing,
-        //                                which is what carries a long single
-        //                                target where nothing else changes.
-        //
-        // A real fight moves at least one of those every sample. A wedged one
-        // moves none: stuck flag, no victim or a stale one, health frozen.
-        bool const inCombat = tank->IsInCombat();
+        // What counts is damage done, never a state that holds or flips. "In
+        // combat" held true is the signature of the phantom-combat ghost-flag
+        // deadlock, and a combat flag or a victim that comes and goes can be a
+        // tank next to something it cannot hurt. See DcTestRun::FightProgress.
+        // A rider usually has no victim, so a mounted fight counts mostly by the
+        // other signals here.
         Unit const* victim = tank->GetVictim();
-        ObjectGuid const victimGuid = victim ? victim->GetGUID() : ObjectGuid::Empty;
-        uint32 const victimHpPct =
-            victim ? static_cast<uint32>(victim->GetHealthPct()) : 0u;
-
-        if (inCombat != _lastInCombat || victimGuid != _lastVictim ||
-            victimHpPct != _lastVictimHpPct)
+        if (_fight.Step(victim ? victim->GetGUID().GetRawValue() : 0,
+                        victim ? static_cast<uint32>(victim->GetHealthPct()) : 0u))
             progressed = true;
-
-        _lastInCombat = inCombat;
-        _lastVictim = victimGuid;
-        _lastVictimHpPct = victimHpPct;
 
         // Sampled every monitor step while somebody is still standing, so the
         // wipe verdict below can name what took the party down. Deaths are read
@@ -2142,23 +2123,10 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         TrackEngagement(tank);
         TrackPulls(tank);
 
-        if (next.has_value() && next->mapId == tank->GetMapId())
-        {
-            // Re-arm on target change: distance to a NEW anchor is unrelated to
-            // the best held for the old one, and would otherwise read as an
-            // instant regression that never recovers.
-            if (next->entry != _bestDistEntry)
-            {
-                _bestDistEntry = next->entry;
-                _bestDist = -1.f;
-            }
-            float const dist = tank->GetDistance(next->x, next->y, next->z);
-            if (_bestDist < 0.f || dist < _bestDist - DC_TESTRUN_PROGRESS_EPSILON_YD)
-            {
-                _bestDist = dist;
-                progressed = true;
-            }
-        }
+        if (next.has_value() && next->mapId == tank->GetMapId() &&
+            _approach.Step(next->entry, tank->GetDistance(next->x, next->y, next->z),
+                           DC_TESTRUN_PROGRESS_EPSILON_YD))
+            progressed = true;
 
         // The event progress sequence (DcRunState::eventProgressSeq) is the one
         // signal the harness cannot derive itself: a long scripted event (chess)
@@ -2180,7 +2148,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
         // own combat flag: in both MGT freezes this was written for, the members
         // held in combat were the tank AND one follower, and a variant where the
         // tank is clean while a follower is pinned wedges the run just as hard —
-        // gating on `inCombat` here would report nothing on exactly that case.
+        // gating on that flag here would report nothing on exactly that case.
         // The combat line is what stays conditional, so a run frozen on
         // navigation does not carry a blame line with nothing to blame.
         if (!_frozenDumpLogged && _limits.noProgressMs &&

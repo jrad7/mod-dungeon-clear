@@ -454,3 +454,78 @@ TEST(DcTestRunVerdictTest, LongEventWithSequenceBumpsNeverTripsNoProgress)
         ASSERT_EQ(Classify(o, l), Verdict::Continue) << "t=" << t;
     }
 }
+
+TEST(DcTestRunVerdictTest, FightProgressIsAVictimAtANewLow)
+{
+    DcTestRun::FightProgress f;
+    EXPECT_FALSE(f.Step(7, 100));
+    EXPECT_FALSE(f.Step(7, 100));
+    EXPECT_TRUE(f.Step(7, 98));
+    EXPECT_FALSE(f.Step(7, 98));
+}
+
+TEST(DcTestRunVerdictTest, FightProgressIgnoresAVictimThatComesAndGoes)
+{
+    // Waiting at a boss that cannot be hurt yet: picked up and dropped for hours.
+    Limits l;
+    DcTestRun::FightProgress f;
+    ProgressClock c;
+    std::uint32_t failedAtS = 0;
+    for (std::uint32_t t = 1; t <= 1200 && !failedAtS; ++t)
+    {
+        bool const swinging = t % 6 < 3;
+        c.Step(1000, f.Step(swinging ? 7 : 0, swinging ? 100 : 0), 0);
+        Observation o = Healthy();
+        o.sinceProgressMs = c.sinceMs;
+        o.elapsedMs = t * 1000;
+        if (Classify(o, l) == Verdict::FailNoProgress)
+            failedAtS = t;
+    }
+    EXPECT_EQ(failedAtS, 600u);
+}
+
+TEST(DcTestRunVerdictTest, FightProgressIgnoresTheSameHealthLostTwice)
+{
+    // The victim leashes home at 60 %, heals to full, and is hit again.
+    DcTestRun::FightProgress f;
+    f.Step(7, 100);
+    EXPECT_TRUE(f.Step(7, 60));
+    EXPECT_FALSE(f.Step(7, 100));
+    EXPECT_FALSE(f.Step(7, 70));
+    EXPECT_TRUE(f.Step(7, 59));
+}
+
+TEST(DcTestRunVerdictTest, FightProgressKeepsALowPerVictim)
+{
+    // Two mobs of a pack that leashes, with the tank swapping between them.
+    DcTestRun::FightProgress f;
+    f.Step(7, 100);
+    EXPECT_TRUE(f.Step(7, 60));
+    EXPECT_FALSE(f.Step(8, 100));
+    EXPECT_FALSE(f.Step(7, 100));
+    EXPECT_FALSE(f.Step(7, 90));
+    EXPECT_TRUE(f.Step(7, 59));
+}
+
+TEST(DcTestRunVerdictTest, ClosestApproachKeepsABestPerAnchor)
+{
+    DcTestRun::ClosestApproach a;
+    EXPECT_TRUE(a.Step(1, 50.f, 1.f));
+    EXPECT_FALSE(a.Step(1, 49.5f, 1.f));
+    EXPECT_TRUE(a.Step(1, 48.f, 1.f));
+
+    // The target flips to another anchor and back: standing still is no approach.
+    EXPECT_TRUE(a.Step(2, 80.f, 1.f));
+    EXPECT_FALSE(a.Step(1, 48.f, 1.f));
+    EXPECT_FALSE(a.Step(2, 80.f, 1.f));
+    EXPECT_TRUE(a.Step(1, 40.f, 1.f));
+}
+
+TEST(DcTestRunVerdictTest, FightProgressCountsOnTheNextVictim)
+{
+    DcTestRun::FightProgress f;
+    f.Step(7, 100);
+    EXPECT_TRUE(f.Step(7, 5));
+    EXPECT_FALSE(f.Step(8, 90));
+    EXPECT_TRUE(f.Step(8, 80));
+}

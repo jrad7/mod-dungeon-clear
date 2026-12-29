@@ -480,20 +480,13 @@ private:
     // a run that stalls twice reports both.
     bool _frozenDumpLogged = false;
 
-    // Closing-distance progress: the nearest the party has ever been to the
-    // CURRENT target, and which target that was. Re-armed on target change, so
-    // each anchor gets its own approach measured from scratch.
-    uint32 _bestDistEntry = 0;
-    float _bestDist = -1.f;
+    // Closing-distance progress (pure — DcTestRunVerdict.h): the nearest the party
+    // has ever been to each target, by boss entry.
+    DcTestRun::ClosestApproach _approach;
 
-    // Last tick's combat picture. Progress is a CHANGE in these, never a value:
-    // "in combat" held true is the signature of the phantom-combat ghost-flag
-    // deadlock, so treating combat itself as progress would make that bug
-    // undetectable by construction. A real fight moves the victim's health
-    // every sample; a wedged one moves nothing.
-    bool _lastInCombat = false;
-    ObjectGuid _lastVictim;
-    uint32 _lastVictimHpPct = 0;
+    // Fight progress (pure — DcTestRunVerdict.h): the tank's victim reaching a
+    // new low in health.
+    DcTestRun::FightProgress _fight;
 
     uint32 _pausedForMs = 0;
     uint32 _stalledForMs = 0;
