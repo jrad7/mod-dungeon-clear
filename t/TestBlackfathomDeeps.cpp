@@ -139,6 +139,44 @@ TEST(DcRawPathDrive, NoProgressForStuckMsIsAWedge)
               DcRawPathDrive::Verdict::InFlight);
 }
 
+// A fight on the way takes the ticks: the time it lasted is not time spent wedged.
+TEST(DcRawPathDrive, ALapseStartsTheWedgeClockOver)
+{
+    DcProgressWatchdog w;
+    DcRawPathDrive::Step(Line(), 0, G3D::Vector3(-5, 0, 0), 3.0f, false, 1000, w);
+    EXPECT_FALSE(DcRawPathDrive::Lapsed(w, 4000));
+    EXPECT_TRUE(DcRawPathDrive::Lapsed(w, 30000));
+    EXPECT_EQ(DcRawPathDrive::Step(Line(), 0, G3D::Vector3(-9, 0, 0), 3.0f, false, 30000, w).verdict,
+              DcRawPathDrive::Verdict::Issue);
+}
+
+// Stepped without a gap, the same standstill is still a wedge.
+TEST(DcRawPathDrive, SteadyTicksDoNotLapse)
+{
+    DcProgressWatchdog w;
+    for (std::uint32_t now = 1000; now <= 7000; now += 3000)
+        DcRawPathDrive::Step(Line(), 0, G3D::Vector3(-5, 0, 0), 3.0f, true, now, w);
+    EXPECT_EQ(DcRawPathDrive::Step(Line(), 0, G3D::Vector3(-5, 0, 0), 3.0f, true, 7100, w).verdict,
+              DcRawPathDrive::Verdict::Wedged);
+}
+
+// Blackfathom Deeps, tr-20261223-154647-12: a fight dragged the tank back into the
+// lake, 58yd from the point it was swimming to.
+TEST(DcRawPathDrive, DraggedFarBackRestartsFromTheApproach)
+{
+    G3D::Vector3 const approach(-378, 292, -56), end(-348, 320, -55.5f);
+    G3D::Vector3 const pos(-398.8f, 276.1f, -70.0f);
+    EXPECT_EQ(DcRawPathDrive::PlanRejoin(pos, approach, end, 0, 3), DcRawPathDrive::Rejoin::Restart);
+    EXPECT_EQ(DcRawPathDrive::PlanRejoin(pos, approach, end, 3, 3), DcRawPathDrive::Rejoin::GiveUp);
+}
+
+TEST(DcRawPathDrive, DraggedPastTheLegSwimsOnToTheFarEnd)
+{
+    G3D::Vector3 const approach(-378, 292, -56), end(-348, 320, -55.5f);
+    EXPECT_EQ(DcRawPathDrive::PlanRejoin(G3D::Vector3(-345, 340, -55), approach, end, 0, 3),
+              DcRawPathDrive::Rejoin::FarEnd);
+}
+
 TEST(DcRawPathDrive, FarFromTheCurrentPointIsOffLeg)
 {
     DcProgressWatchdog w;

@@ -31,6 +31,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
 #include "Ai/Dungeon/DungeonClear/Value/DungeonBossesValue.h"
 #include "Ai/Dungeon/DungeonClear/Value/DungeonClearStateValues.h"
@@ -416,6 +417,8 @@ bool DcOnAction::Execute(Event event)
     // The breadcrumb trail is part of the pull context already cleared by
     // ResetPullTransient above.
     context->GetValue<DungeonFollowerState&>(DcKey::FollowerState)->Get() = DungeonFollowerState{};
+    // The leader's chain record counts its swim retries and falls; a new run gets them back.
+    context->GetValue<DcChainState&>(DcKey::ChainState)->Get().Reset();
     // Drop any active submerged swim leg so a stale 3D route can't resume on the
     // next run (the drive path also self-invalidates, but this is the clean
     // teardown alongside the rest of the run state).
