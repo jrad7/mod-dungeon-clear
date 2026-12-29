@@ -4955,24 +4955,24 @@ std::vector<uint32> const& CosWaveEntries();
 // This module only musters the party, clicks the announcer and keeps its own
 // movement off a mounted tank.
 //
-// Every slot and value below is hand-copied from trial_of_the_champion.h, whose
-// enums are plain and unnumbered past their first member.
+// Every slot and value below is hand-copied from trial_of_the_champion.h.
 namespace DcTrialOfTheChampion
 {
     constexpr uint32 MAP_ID = 650;
 
-    // --- instance data (enum eData) ------------------------------------------
+    // --- instance data (enum DataTypes) -----------------------------------------
     //
-    // GetData answers ONLY slots 4 and 14; every other slot reads 0.
-    // GetGuidData answers only 5 and 15.
+    // GetData answers ONLY slots 4 and 13; every other slot reads 0.
+    // GetGuidData resolves the creatures the instance script stores, 5 and 14
+    // among them. TestTrialOfTheChampionCoreSlots holds these to the core's enum.
     constexpr uint32 DATA_INSTANCE_PROGRESS  = 4;
     constexpr uint32 DATA_ANNOUNCER          = 5;   // GetGuidData — the announcer
-    constexpr uint32 DATA_TEAMID_IN_INSTANCE = 14;
+    constexpr uint32 DATA_TEAMID_IN_INSTANCE = 13;
     // DATA_PALETRESS in the core, but it holds whichever Argent champion the click
     // at progress 6 rolled — Eadric OR Paletress.
-    constexpr uint32 DATA_ARGENT_CHAMPION    = 15;  // GetGuidData
+    constexpr uint32 DATA_ARGENT_CHAMPION    = 14;  // GetGuidData
 
-    // --- DATA_INSTANCE_PROGRESS values (enum eProgress) ------------------------
+    // --- DATA_INSTANCE_PROGRESS values (enum Progress) ------------------------
     constexpr uint32 PROGRESS_INITIAL               = 0;  // announcer gossip up (mounted clicker)
     constexpr uint32 PROGRESS_REACHED_DEST          = 1;  // champions parked; wave 1 incoming
     constexpr uint32 PROGRESS_GROUP_DIED_1          = 2;
