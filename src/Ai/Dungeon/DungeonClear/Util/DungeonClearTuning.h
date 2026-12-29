@@ -442,7 +442,8 @@ constexpr float DC_TRASH_DETOUR_SLACK = 20.0f;
 //
 // Ratio alone is too strict at these distances (a bot 3yd from its aim point
 // rounding a corner trivially exceeds any ratio), hence the slack term — sized
-// to a doorway or a pillar, not to a wall.
+// to a doorway or a pillar, not to a wall. The last pull's camp and a projected camp
+// use the same bound (DcPullPlanner::ComputeSafeCamp).
 constexpr float DC_VACATE_DETOUR_RATIO = 1.5f;
 constexpr float DC_VACATE_DETOUR_SLACK = 8.0f;
 

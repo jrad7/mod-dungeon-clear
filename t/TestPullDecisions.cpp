@@ -440,6 +440,20 @@ TEST(DcPullScoutAggro, WindowExpiryReleases)
     EXPECT_FALSE(pull.ScoutAggroHolding(12000u, 2000u));
 }
 
+TEST(DcPullLastFightCamp, RemembersTheCampOfTheLastPull)
+{
+    DcPullContext pull;
+    pull.PublishCamp(Position(1.0f, 2.0f, 3.0f), 1000u);
+    pull.Transition(DcPullPhase::Returning, 1100u);
+    EXPECT_EQ(pull.lastFightCamp.GetPositionX(), 0.0f);
+    pull.Transition(DcPullPhase::Engage, 1200u);
+    // The next pull's camp does not replace it before that fight starts.
+    pull.PublishCamp(Position(9.0f, 9.0f, 9.0f), 2000u);
+    EXPECT_EQ(pull.lastFightCamp.GetPositionX(), 1.0f);
+    EXPECT_EQ(pull.lastFightCamp.GetPositionY(), 2.0f);
+    EXPECT_EQ(pull.lastFightCamp.GetPositionZ(), 3.0f);
+}
+
 TEST(DcPullScoutAggro, OnlyIdleHolds)
 {
     // Once the drag-back takes the pull, the holding-phase rule owns the party;

@@ -3703,3 +3703,106 @@ TEST(DungeonClearLeaderAssistTest, GroupmateFallbackHasHysteresis)
     // A real round-the-corner distance walks again.
     EXPECT_FALSE(DungeonClearMath::LeaderAssistFallbackYields(15.1f, true, in, out));
 }
+
+// Stockade, numbers from a live run: the target stood on the entrance stairs and the
+// camp was projected onto the cell floor below. The cells are 5.4yd under the target
+// but on the camp's own floor, so they decide the clearance.
+TEST(DungeonClearCampClearanceTest, CountsHostilesOnTheCampsFloor)
+{
+    std::vector<Position> const mobs = {
+        Position(80.7f, 16.8f, -26.4f),  // cell next to the camp
+        Position(93.5f, 3.0f, -25.5f),   // corridor, within 5yd of the target's height
+    };
+    Position const camp(77.1f, 24.8f, -26.3f);
+    EXPECT_NEAR(DungeonClearMath::CampClearance(mobs, camp, -21.0f, 5.0f), 8.8f, 0.1f);
+}
+
+TEST(DungeonClearCampClearanceTest, CountsHostilesOnTheTargetsFloor)
+{
+    std::vector<Position> const mobs = {Position(10.0f, 0.0f, 0.0f)};
+    Position const camp(0.0f, 0.0f, 8.0f);
+    EXPECT_NEAR(DungeonClearMath::CampClearance(mobs, camp, 0.0f, 5.0f), 10.0f, 1e-3f);
+}
+
+TEST(DungeonClearCampClearanceTest, IgnoresHostilesOnAnyOtherFloor)
+{
+    std::vector<Position> const mobs = {Position(1.0f, 0.0f, 20.0f)};
+    Position const camp(0.0f, 0.0f, 0.0f);
+    EXPECT_EQ(DungeonClearMath::CampClearance(mobs, camp, 0.0f, 5.0f),
+              std::numeric_limits<float>::max());
+    EXPECT_EQ(DungeonClearMath::CampClearance({}, camp, 0.0f, 5.0f),
+              std::numeric_limits<float>::max());
+}
+
+TEST(DungeonClearLastCampTest, IsUsableOnlyWhenNoCloserToTheTargetThanTheTank)
+{
+    Position const target(0.0f, 0.0f, 0.0f);
+    Position const tank(30.0f, 0.0f, 0.0f);
+    auto usable = [&](Position const& camp)
+    { return DungeonClearMath::LastCampUsable(camp, tank, target, 40.0f, 25.0f, 12.5f, 60.0f); };
+    // Every other pack is 40yd off, so only the target's own pack is near this camp.
+    EXPECT_FALSE(usable(Position(13.0f, 0.0f, 0.0f)));
+    EXPECT_FALSE(usable(Position(0.0f, 29.0f, 0.0f)));
+    EXPECT_TRUE(usable(Position(0.0f, 30.0f, 0.0f)));
+    EXPECT_TRUE(usable(Position(50.0f, 0.0f, 0.0f)));
+}
+
+TEST(DungeonClearLastCampTest, NeedsRoomAndAUsefulDrag)
+{
+    Position const target(0.0f, 0.0f, 0.0f);
+    Position const tank(30.0f, 0.0f, 0.0f);
+    auto usable = [&](float x, float clear)
+    {
+        return DungeonClearMath::LastCampUsable(Position(x, 0.0f, 0.0f), tank, target, clear,
+                                                25.0f, 12.5f, 35.0f);
+    };
+    EXPECT_TRUE(usable(50.0f, 25.0f));
+    EXPECT_FALSE(usable(50.0f, 24.9f));  // another pack too near
+    EXPECT_FALSE(usable(42.0f, 25.0f));  // no drag worth the name
+    EXPECT_FALSE(usable(66.0f, 25.0f));  // past the drag limit
+}
+
+// Heroic asks for 35yd of room, which a narrow place cannot give.
+TEST(DungeonClearProjectedCampTest, BelowTheSafeRadiusItMustBeatTheFallbackByTheMinimum)
+{
+    DungeonClearMath::ProjectedCamp const fallback{ 15.0f, false };
+    float const least = fallback.clear + DungeonClearMath::ProjectedCampMinGain;
+    auto beats = [&](float clear, bool cover)
+    { return DungeonClearMath::ProjectedCampBeats({ clear, cover }, std::nullopt, fallback, 35.0f); };
+    EXPECT_FALSE(beats(fallback.clear, false));
+    EXPECT_FALSE(beats(least - 0.1f, false));
+    EXPECT_FALSE(beats(least - 0.1f, true));
+    EXPECT_TRUE(beats(least, false));
+}
+
+TEST(DungeonClearProjectedCampTest, TheRoomiestWinsAndTheFartherOneOnATie)
+{
+    // The points come farthest first.
+    DungeonClearMath::ProjectedCamp const farther{ 26.0f, false };
+    auto beats = [&](float clear)
+    { return DungeonClearMath::ProjectedCampBeats({ clear, false }, farther, { 15.0f, false }, 35.0f); };
+    EXPECT_TRUE(beats(28.0f));
+    EXPECT_FALSE(beats(26.0f));
+    EXPECT_FALSE(beats(24.0f));
+}
+
+TEST(DungeonClearProjectedCampTest, CoverBeatsRoomBelowTheSafeRadius)
+{
+    DungeonClearMath::ProjectedCamp const covered{ 21.0f, true };
+    DungeonClearMath::ProjectedCamp const visible{ 28.0f, false };
+    DungeonClearMath::ProjectedCamp const fallback{ 15.0f, false };
+    EXPECT_TRUE(DungeonClearMath::ProjectedCampBeats(covered, visible, fallback, 35.0f));
+    EXPECT_FALSE(DungeonClearMath::ProjectedCampBeats(visible, covered, fallback, 35.0f));
+
+    DungeonClearMath::ProjectedCamp const coveredFallback{ 15.0f, true };
+    EXPECT_FALSE(DungeonClearMath::ProjectedCampBeats(visible, std::nullopt, coveredFallback, 35.0f));
+    EXPECT_TRUE(DungeonClearMath::ProjectedCampBeats(covered, std::nullopt, coveredFallback, 35.0f));
+}
+
+TEST(DungeonClearProjectedCampTest, APointThatClearsTheSafeRadiusAlwaysWins)
+{
+    DungeonClearMath::ProjectedCamp const clear{ 25.0f, false };
+    DungeonClearMath::ProjectedCamp const covered{ 24.0f, true };
+    EXPECT_TRUE(DungeonClearMath::ProjectedCampBeats(clear, std::nullopt, covered, 25.0f));
+    EXPECT_TRUE(DungeonClearMath::ProjectedCampBeats(clear, covered, { 10.0f, false }, 25.0f));
+}

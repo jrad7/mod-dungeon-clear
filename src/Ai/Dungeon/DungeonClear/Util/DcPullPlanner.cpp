@@ -1076,7 +1076,7 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
         ctx->GetValue<GuidVector>(DcKey::Stock::PossibleTargets)->Get();
     GuidVector const& candidates = farTargets.empty() ? possibleTargets : farTargets;
 
-    std::vector<Unit*> others;
+    std::vector<Position> others;
     others.reserve(candidates.size());
     for (ObjectGuid guid : candidates)
     {
@@ -1085,23 +1085,19 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
             continue;
         if (!bot->IsHostileTo(u))
             continue;
-        // On another floor (a pack on a ledge/ramp directly above or below): it
-        // can't aggro the camp fight, so it must not push the camp farther back.
-        // Same height gate the Dynamic decision and the corridor scans use, so
-        // placement and classification agree about what "near" means in 3D.
-        if (std::fabs(u->GetPositionZ() - target->GetPositionZ()) > DC_Z_LEVEL_TOLERANCE)
+        // The target's packmates are fought regardless of where camp sits.
+        if (u->GetExactDist2d(target) <= kPackRadius &&
+            std::fabs(u->GetPositionZ() - target->GetPositionZ()) <= DC_Z_LEVEL_TOLERANCE)
             continue;
-        if (u->GetExactDist2d(target) <= kPackRadius)
-            continue;  // packmate — fought regardless of where camp sits
-        others.push_back(u);
+        others.push_back(u->GetPosition());
     }
 
-    auto clearanceAt = [&others](Position const& p) -> float
+    // A hostile on another floor than both the camp and the target can't aggro the
+    // camp fight, so it must not push the camp farther back.
+    float const targetZ = target->GetPositionZ();
+    auto clearanceAt = [&others, targetZ](Position const& p) -> float
     {
-        float nearest = std::numeric_limits<float>::max();
-        for (Unit* u : others)
-            nearest = std::min(nearest, p.GetExactDist2d(u));
-        return nearest;
+        return DungeonClearMath::CampClearance(others, p, targetZ, DC_Z_LEVEL_TOLERANCE);
     };
 
     std::vector<Position> const& crumbs =
@@ -1242,9 +1238,33 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
         }
     }
 
+    // --- The last pull's camp ------------------------------------------------
+    // No crumbs are laid in combat, so a tank that chased the last pack forward can
+    // stand without a trail. The last pull's camp beats a projected point.
+    if (Position const& cand =
+            ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get().lastFightCamp;
+        cand.GetPositionX() != 0.0f || cand.GetPositionY() != 0.0f)
+    {
+        float const clear = clearanceAt(cand);
+        // The bounded path check keeps a short straight line from becoming a long walk.
+        if (DungeonClearMath::LastCampUsable(cand, tankPos, target->GetPosition(), clear,
+                                             safeRadius, setback * 0.5f, maxDrag) &&
+            !campOffLimits(cand) &&
+            DcEngageGeometry::IsNavReachableWithin(bot, cand, DC_VACATE_DETOUR_RATIO,
+                                                   DC_VACATE_DETOUR_SLACK) &&
+            !CampBlockedByDoor(bot, cand) && !CampInHazard(bot, live, cand) &&
+            !CampOverZoneLine(bot, cand))
+        {
+            clearanceOut = clear;
+            dragOut = tankPos.GetExactDist(&cand);
+            return cand;
+        }
+    }
+
     // --- Fallback: cleared route behind is too short (e.g. first pull) ------
     // Back the party off the pack, snapped to the navmesh, trying the full
-    // setback first and shrinking until a walkable point is found.
+    // setback first and shrinking until a walkable point clears safeRadius. When none
+    // does, DungeonClearMath::ProjectedCampBeats picks among the rest.
     //
     // Direction matters and is the crux of the doubling-back bug: projecting
     // "directly away from the pack" is only "back" on a straight approach. On a
@@ -1271,6 +1291,9 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
     {
         dx /= len;
         dy /= len;
+        std::optional<Position> camp;
+        std::optional<DungeonClearMath::ProjectedCamp> chosen;
+        DungeonClearMath::ProjectedCamp const fallback{ bestClear, breaksLos(best) };
         for (float d = setback; d >= kStep; d -= kStep)
         {
             NavmeshSnap::Result snap = NavmeshSnap::Snap(
@@ -1279,28 +1302,36 @@ std::optional<Position> DcPullPlanner::ComputeSafeCamp(PlayerbotAI* botAI, Unit*
             if (!snap.ok)
                 continue;
             Position cand(snap.x, snap.y, snap.z);
+            // The cheap tests go first, the checks below build paths. A short trail can
+            // lead past the pack: a point nearer to it than the tank is must at least not
+            // be nearer than the trail's end.
+            if (campOffLimits(cand) ||
+                (DungeonClearMath::CloserToTarget(cand, tankPos, target->GetPosition()) &&
+                 DungeonClearMath::CloserToTarget(cand, best, target->GetPosition())))
+                continue;
+            DungeonClearMath::ProjectedCamp const option{ clearanceAt(cand), breaksLos(cand) };
+            if (!DungeonClearMath::ProjectedCampBeats(option, chosen, fallback, safeRadius))
+                continue;
             // The projection ignores walls: the snapped point can land on-mesh
             // but on the far side of a wall / on another level. Only keep it if a
-            // complete generated path reaches it, so the move never straight-lines
-            // through the geometry in between — and never across/into a shut door.
-            if (campOffLimits(cand) || !IsNavReachable(bot, cand) ||
-                CampBlockedByDoor(bot, cand) || CampInHazard(bot, live, cand) ||
-                CampOverZoneLine(bot, cand))
+            // complete generated path of about its distance reaches it, so the move never
+            // straight-lines through the geometry in between, takes a long way around it
+            // or goes across/into a shut door.
+            if (!DcEngageGeometry::IsNavReachableWithin(bot, cand, DC_VACATE_DETOUR_RATIO,
+                                                        DC_VACATE_DETOUR_SLACK) ||
+                CampBlockedByDoor(bot, cand) ||
+                CampInHazard(bot, live, cand) || CampOverZoneLine(bot, cand))
                 continue;
-            float const c = clearanceAt(cand);
-            float const drag = tankPos.GetExactDist(&cand);
-            if (drag > bestDrag)
-            {
-                best = cand;
-                bestClear = c;
-                bestDrag = drag;
-            }
-            if (c >= safeRadius)
-            {
-                clearanceOut = c;
-                dragOut = drag;
-                return cand;
-            }
+            camp = cand;
+            chosen = option;
+            if (option.clear >= safeRadius)
+                break;
+        }
+        if (camp)
+        {
+            clearanceOut = chosen->clear;
+            dragOut = tankPos.GetExactDist(&*camp);
+            return camp;
         }
     }
 
