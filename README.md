@@ -72,7 +72,7 @@ session, so it needs no group.)
 | `.dc pause` | `dc pause` / `dungeon clear pause` | Soft-stop in place; resume with the same command. |
 | `.dc skip` | `dc skip` | Skip the current objective if the tank is stalled. |
 | `.dc pull` | `dc pull` / `dungeon clear pull` | Cycle the pull mode. |
-| | `dc fast [on\|off]` | Fast mode for the current run, see below. |
+| `.dc fast [on\|off]` | `dc fast [on\|off]` | Fast mode for the current run, see below. |
 | `.dc status` | `dc status` | Print the current run status. |
 | `.dc bosses` | `dc bosses` | List the dungeon's bosses and kill state. |
 | `.dc go <boss>` | | Route directly to a named boss. |
