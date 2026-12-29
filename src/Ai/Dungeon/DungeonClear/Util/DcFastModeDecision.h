@@ -29,7 +29,7 @@ namespace DcFastModeDecision
         { "PullPatrolWait",         0.0,  false },
         // Only read with Smart Rest on, which the preset leaves as configured.
         { "SmartRestHealthPct",     30.0, false },
-        { "SmartRestHealerManaPct", 0.0,  false },
+        { "SmartRestHealerManaPct", 20.0, false },
         { "SmartRestDpsManaPct",    0.0,  false },
         { "LootMinQuality",         2.0,  true },
     };

@@ -82,7 +82,7 @@ session, so it needs no group.)
 `dc fast` is for a group that out-gears the dungeon. It switches the pull mode
 to Leeroy and sets these per-run values: `LootMinQuality` 2, `PullPatrolWait` 0
 (matters only if `dc pull` switches to Dynamic), `SmartRestHealthPct` 30,
-`SmartRestDpsManaPct` 0 and `SmartRestHealerManaPct` 0 (these three matter only
+`SmartRestDpsManaPct` 0 and `SmartRestHealerManaPct` 20 (these three matter only
 with `SmartRest` on). It only sets a value that is faster than the server's
 conf, so with `LootMinQuality = 3` the party still loots from quality 3. A value
 the player already set for the run (in the addon) is kept. `dc fast off` resets
