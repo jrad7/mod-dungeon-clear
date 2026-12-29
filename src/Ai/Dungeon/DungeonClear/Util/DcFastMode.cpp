@@ -27,6 +27,11 @@ namespace
             return def && DcSettings::HasOverride(owner, key) &&
                    DcSettings::GetEffectiveRaw(owner, *def) == value;
         }
+        double Effective(char const* key) const
+        {
+            DcSettingDef const* def = FindDcSetting(key);
+            return def ? DcSettings::GetEffectiveRaw(owner, *def) : 0.0;
+        }
         void Set(char const* key, double value) { DcSettings::SetOverride(owner, key, value, nullptr); }
         void Reset(char const* key) { DcSettings::ResetOverride(owner, key); }
     };

@@ -12,25 +12,26 @@
 
 // `dc fast`: the per-run preset for a group that out-gears the dungeon. Engine-
 // free, like DcRaidMusterDecision.h: the preset table, the rule for which keys
-// to set around the ones the player pinned by hand, and the argument parse.
-// The glue (DcFastMode.cpp) owns the override store and the run state.
+// to set around the player's own values and a stricter conf, and the argument
+// parse. The glue (DcFastMode.cpp) owns the override store and the run state.
 namespace DcFastModeDecision
 {
     struct PresetKey
     {
         char const* key;  // a player-facing DcSettingsRegistry key
         double value;
+        bool higherIsFaster;
     };
 
     // The one place the preset's numbers live. Pull mode is a context value,
     // not a setting, so it is kPullSetting below. Keep the count <= 32 (KeyMask).
     inline constexpr PresetKey kPreset[] = {
-        { "PullPatrolWait",         0.0 },
+        { "PullPatrolWait",         0.0,  false },
         // Only read with Smart Rest on, which the preset leaves as configured.
-        { "SmartRestHealthPct",     30.0 },
-        { "SmartRestHealerManaPct", 0.0 },
-        { "SmartRestDpsManaPct",    0.0 },
-        { "LootMinQuality",         2.0 },
+        { "SmartRestHealthPct",     30.0, false },
+        { "SmartRestHealerManaPct", 0.0,  false },
+        { "SmartRestDpsManaPct",    0.0,  false },
+        { "LootMinQuality",         2.0,  true },
     };
     inline constexpr std::size_t kPresetCount = sizeof(kPreset) / sizeof(kPreset[0]);
 
@@ -45,16 +46,23 @@ namespace DcFastModeDecision
         return kPresetCount >= 32 ? ~KeyMask{0} : ((KeyMask{1} << kPresetCount) - 1u);
     }
 
-    // `store` needs HasOverride(char const*) -> bool and Set(char const*, double).
-    // A key the player already overrode is left alone; the rest are set. Returns
-    // the keys this call set, for Release.
+    inline constexpr bool IsFaster(PresetKey const& entry, double current)
+    {
+        return entry.higherIsFaster ? entry.value > current : entry.value < current;
+    }
+
+    // `store` needs HasOverride(char const*) -> bool, Effective(char const*) ->
+    // double and Set(char const*, double). A key the player already overrode is
+    // left alone, and so is one the server's conf already has as fast as the
+    // preset or faster. Returns the keys this call set, for Release.
     template <class Store>
     KeyMask Apply(Store& store)
     {
         KeyMask set = 0;
         for (std::size_t i = 0; i < kPresetCount; ++i)
         {
-            if (store.HasOverride(kPreset[i].key))
+            if (store.HasOverride(kPreset[i].key) ||
+                !IsFaster(kPreset[i], store.Effective(kPreset[i].key)))
                 continue;
             store.Set(kPreset[i].key, kPreset[i].value);
             set |= KeyMask{1} << i;

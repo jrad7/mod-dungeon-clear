@@ -11,17 +11,19 @@
 #include <map>
 #include <string>
 
-// `dc fast`: the preset is set around hand overrides, and `dc fast off` resets
-// what fast set and the player has not changed since.
+// `dc fast`: the preset is set around hand overrides and a stricter conf, and
+// `dc fast off` resets what fast set and the player has not changed since.
 
 using namespace DcFastModeDecision;
 
 namespace
 {
-    // Stands in for DcSettings' per-run override store.
+    // Stands in for DcSettings: per-run overrides on top of the server's conf,
+    // which falls back to the registry default.
     struct FakeStore
     {
         std::map<std::string, double> overrides;
+        std::map<std::string, double> conf;
 
         bool HasOverride(char const* key) const { return overrides.count(key) != 0; }
         bool Holds(char const* key, double value) const
@@ -29,12 +31,20 @@ namespace
             auto const it = overrides.find(key);
             return it != overrides.end() && it->second == value;
         }
+        double Effective(char const* key) const
+        {
+            if (auto const it = overrides.find(key); it != overrides.end())
+                return it->second;
+            if (auto const it = conf.find(key); it != conf.end())
+                return it->second;
+            return FindDcSetting(key)->defVal;
+        }
         void Set(char const* key, double value) { overrides[key] = value; }
         void Reset(char const* key) { overrides.erase(key); }
     };
 }
 
-TEST(DcFastModeTest, SetsEveryPresetKeyWhenThePlayerOverrodeNone)
+TEST(DcFastModeTest, SetsEveryPresetKeyOnTheDefaultConf)
 {
     FakeStore store;
 
@@ -70,6 +80,48 @@ TEST(DcFastModeTest, SetsNothingWhenEveryKeyIsPinned)
     EXPECT_EQ(set, 0u);
     for (PresetKey const& entry : kPreset)
         EXPECT_EQ(store.overrides.at(entry.key), 99.0) << entry.key;
+}
+
+TEST(DcFastModeTest, KeepsAConfThatIsAlreadyFaster)
+{
+    FakeStore store;
+    store.conf = { { "LootMinQuality", 3.0 }, { "SmartRestHealthPct", 25.0 } };
+
+    KeyMask const set = Apply(store);
+
+    EXPECT_FALSE(store.HasOverride("LootMinQuality"));
+    EXPECT_FALSE(store.HasOverride("SmartRestHealthPct"));
+    EXPECT_EQ(store.overrides.size(), kPresetCount - 2);
+
+    Release(store, set);
+
+    EXPECT_TRUE(store.overrides.empty());
+    EXPECT_EQ(store.Effective("LootMinQuality"), 3.0);
+    EXPECT_EQ(store.Effective("SmartRestHealthPct"), 25.0);
+}
+
+TEST(DcFastModeTest, SetsOnlyTheKeysThatGetFaster)
+{
+    for (PresetKey const& entry : kPreset)
+    {
+        double const slower = entry.higherIsFaster ? -1.0 : 1.0;
+        for (double const offset : { slower, 0.0, -slower })
+        {
+            FakeStore store;
+            store.conf[entry.key] = entry.value + offset;
+
+            Apply(store);
+
+            EXPECT_EQ(store.HasOverride(entry.key), offset == slower)
+                << entry.key << " conf " << store.conf[entry.key];
+        }
+    }
+}
+
+TEST(DcFastModeTest, OnlyLootQualityIsFasterWhenHigher)
+{
+    for (PresetKey const& entry : kPreset)
+        EXPECT_EQ(entry.higherIsFaster, std::string(entry.key) == "LootMinQuality") << entry.key;
 }
 
 TEST(DcFastModeTest, ReleaseResetsExactlyTheKeysFastSet)

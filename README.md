@@ -83,10 +83,12 @@ session, so it needs no group.)
 to Leeroy and sets these per-run values: `LootMinQuality` 2, `PullPatrolWait` 0
 (matters only if `dc pull` switches to Dynamic), `SmartRestHealthPct` 30,
 `SmartRestDpsManaPct` 0 and `SmartRestHealerManaPct` 0 (these three matter only
-with `SmartRest` on). A value the player already set for the run (in the addon)
-is kept. `dc fast off` resets the values it set and the pull mode; a value or
-pull mode the player changed meanwhile stays. The end of the run resets them
-too. The tank answers in the addon and with a system message to the player.
+with `SmartRest` on). It only sets a value that is faster than the server's
+conf, so with `LootMinQuality = 3` the party still loots from quality 3. A value
+the player already set for the run (in the addon) is kept. `dc fast off` resets
+the values it set and the pull mode; a value or pull mode the player changed
+meanwhile stays. The end of the run resets them too. The tank answers in the
+addon and with a system message to the player.
 
 There is also `.dc test`, a GM-only automated test harness — see
 [Automated test runs](#automated-test-runs), below.

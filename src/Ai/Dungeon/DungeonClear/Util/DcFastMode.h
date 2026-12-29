@@ -21,8 +21,9 @@ namespace DcFastMode
 {
     bool IsOn(DcRunState const& run);
 
-    // Sets the preset keys the player has not overridden by hand and records
-    // them with the pull setting to restore. `leader` is the run owner.
+    // Sets the preset keys that make the run faster and that the player has not
+    // overridden by hand, and records them with the pull setting to restore.
+    // `leader` is the run owner.
     void Engage(Player* leader, DcRunState& run, uint32 previousPullSetting);
 
     // Resets the keys Engage set that still hold the preset value and clears the
