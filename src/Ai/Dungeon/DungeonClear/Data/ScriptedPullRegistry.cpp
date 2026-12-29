@@ -493,6 +493,34 @@ namespace
     // between the spawns and the cylinder's authored centre.
     float constexpr MGT_ROT_ZBAND  = 10.0f;
 
+    // --- Temple of Ahn'Qiraj (531) — trash pulls a boss otherwise joins ---------
+    //
+    // THE BRAINWASHER PACK before the Bug Trio. Vem's path comes within 26yd of the pack's spawns,
+    // so a fight there can draw the trio in. The camp is south of it on the route in, over 100yd
+    // from that path. The pack may aggro the tank short of the stand spot; the drag to camp is the same.
+    uint32 constexpr AQ40_MAP         = 531;
+    uint32 constexpr AQ40_VEM         = 15544;
+    uint32 constexpr AQ40_GUARDIAN    = 15233;
+    uint32 constexpr AQ40_BRAINWASHER = 15247;
+
+    void AddTempleOfAhnQirajRows(std::vector<ScriptedPullStage>& t)
+    {
+        ScriptedPullStage s;
+        s.mapId      = AQ40_MAP;
+        s.bossEntry  = AQ40_VEM;
+        s.order      = 0;
+        s.name       = "Ahn'Qiraj — the Brainwasher pack before the Bug Trio";
+        s.campX      = -8577.0f; s.campY  = 2050.0f; s.campZ  = 2.2f;
+        s.standX     = -8567.0f; s.standY = 2091.0f; s.standZ = -1.0f;
+        s.packX      = -8546.0f; s.packY  = 2122.0f; s.packZ  = -2.0f;
+        s.packRadius = 20.0f;
+        s.packZBand  = 10.0f;
+        // Stops short of the packs south and west of the camp (formations 87598 and 87606, which wander 3yd).
+        s.armRadius  = 58.0f;
+        s.entries    = {AQ40_GUARDIAN, AQ40_BRAINWASHER};
+        t.push_back(s);
+    }
+
     // --- Blackwing Lair (469) — the rooms before Ebonroc ------------------------
     //
     // Raids empty these rooms pack by pack, away from the drake, and take the Wyrmguards
@@ -767,6 +795,7 @@ namespace
                 t.push_back(s);
             }
 
+            AddTempleOfAhnQirajRows(t);
             AddBlackwingLairRows(t);
 
             std::stable_sort(t.begin(), t.end(),
