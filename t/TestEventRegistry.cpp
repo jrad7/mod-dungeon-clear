@@ -117,9 +117,9 @@ namespace
         struct Row { uint32 mapId; uint32 eventId; };
         static constexpr Row kRows[] = {
             // Stratholme Timmy pre-clear: StrTimmyGated returns false until the
-            // tank is within 60yd of Timmy's spawn (the #5 fix — a creature-
-            // presence condition read true from map load and false-latched at the
-            // instance entrance without this gate).
+            // tank is within 60yd of the middle of his square (the #5 fix — a
+            // creature-presence condition reads true from map load, with the tank
+            // still at the instance entrance).
             {329, 6},
             // Stratholme ziggurat acolyte clears: gated on monotonic instance data
             // (GetData(TYPE_ZIGGURATx) == 1), which flips only when the ziggurat
