@@ -549,15 +549,51 @@ namespace DcBlackrockSpire
     };
     constexpr uint32 GO_ROOKERY_EGG = 175124;
 
-    // The anchor route Emberseer's room -> the stadium muster point
-    // (RegisterBlackrockSpireRoute): the lane above across the Rookery, then the
+    // The anchor route Dragonspine Door -> the stadium muster point
+    // (RegisterBlackrockSpireRoute) is HALL_ROUTE, then ROOKERY_ROUTE.
+    //
+    // HALL_ROUTE is for a new run from the instance portal. The way up to
+    // Emberseer's room goes through Dragonspire Hall, 80yd east past the room and
+    // back, so a route that starts in the room reads the walk as getting further
+    // off it. The navmesh's own corridor, decimated like the one below.
+    constexpr LanePoint HALL_ROUTE[] = {
+        { 126.90f, -319.10f, 70.97f },  // the Dragonspine Door
+        { 134.58f, -316.87f, 71.47f },
+        { 142.27f, -314.65f, 71.47f },
+        { 149.95f, -312.42f, 71.47f },
+        { 157.64f, -310.19f, 71.47f },
+        { 165.32f, -307.97f, 71.47f },
+        { 173.00f, -305.74f, 72.59f },
+        { 180.69f, -303.51f, 75.94f },
+        { 184.53f, -302.40f, 77.60f },  // the top of the stairs
+        { 191.59f, -298.64f, 77.60f },
+        { 198.66f, -294.89f, 77.60f },
+        { 205.72f, -291.13f, 77.60f },
+        { 212.78f, -287.37f, 77.60f },
+        { 219.84f, -283.62f, 77.60f },
+        { 223.38f, -281.74f, 77.66f },  // the east end, turn north
+        { 223.00f, -273.75f, 80.63f },
+        { 222.62f, -265.76f, 83.67f },
+        { 222.31f, -261.77f, 82.67f },  // the ramp up, back west
+        { 214.31f, -261.56f, 83.35f },
+        { 206.31f, -261.34f, 87.46f },
+        { 198.32f, -261.13f, 91.97f },
+        { 190.32f, -260.92f, 92.27f },
+        { 182.32f, -260.71f, 92.27f },
+        { 174.32f, -260.50f, 92.27f },  // Emberseer's room
+        { 166.70f, -262.90f, 92.36f },
+        { 159.07f, -265.31f, 92.51f },
+        { 151.44f, -267.72f, 92.35f },  // round the south of his platform
+    };
+
+    // ROOKERY_ROUTE: the lane above across the Rookery, then the
     // navmesh's own corridor over the upper floor, the Hall of Blackhand and the
     // z118 walkway, decimated to legs under 10yd from its verbatim vertices.
     // Anchors 6-21 (the Rookery, Emberseer Out to the upper floor) are walked
     // with ROOKERY_ANCHOR_ARRIVE so the tank cannot cut a corner into a cluster.
     // Probed in t/TestBlackrockSpireRouteProbe.
     constexpr LanePoint ROOKERY_ROUTE[] = {
-        { 143.00f, -265.75f, 95.66f },  //  0  Emberseer's room, off his platform
+        { 143.71f, -269.76f, 93.41f },  //  0  Emberseer's room, off his platform
         { 141.61f, -269.50f, 93.45f },  //  1
         { 134.13f, -266.64f, 92.46f },  //  2
         { 126.66f, -263.78f, 92.19f },  //  3
@@ -6021,10 +6057,11 @@ void RegisterHallsOfLightningRoute();
 // from where it stands and a row that starts somewhere else snaps the cursor to
 // the far end ([[dc-anchor-route-must-cover-where-the-party-stands]]).
 void RegisterUtgardePinnacleRoute();
-// Upper Blackrock Spire (229) — Emberseer's room -> the stadium, across the
-// Rookery's 149 egg traps. The navmesh's own corridor happens to keep 3.3yd off
-// them today; the measured north lane keeps 3.8yd and does not move when the
-// corridor does (a different start point, an mmaps regen, a penalty row).
+// Upper Blackrock Spire (229) — the Dragonspine Door -> the stadium, through
+// Emberseer's room and across the Rookery's 149 egg traps. The navmesh's own
+// corridor happens to keep 3.3yd off them today; the measured north lane keeps
+// 3.8yd and does not move when the corridor does (a different start point, an
+// mmaps regen, a penalty row).
 void RegisterBlackrockSpireRoute();
 
 // Pit of Saron (658) — TWO rows, Krick -> the ledge and the ledge -> Tyrannus.

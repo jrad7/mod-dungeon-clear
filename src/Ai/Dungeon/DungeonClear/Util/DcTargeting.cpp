@@ -4,7 +4,10 @@
  */
 
 #include "DcTargeting.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcAnchorDone.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 
 #include "DungeonClearUtil.h"   // DcEngageGeometry:: cross-unit calls + DC_PULL_* macros
 
@@ -58,6 +61,7 @@
 #include "Util/DcPlayerbotsConfig.h"
 #include "World.h"
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Data/DcNavPenaltyRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcTargetExclusionRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
@@ -1248,6 +1252,52 @@ bool DcTargeting::ResetCompletionLatchesForNewInstance(Player* bot, AiObjectCont
     DcRun::Of(context).selectedBossEntry = 0u;
     context->GetValue<uint32>(DcKey::RunInstance)->Set(instanceId);
     return true;
+}
+std::optional<uint32> DcTargeting::ProgressFloor(Player* bot, std::vector<DungeonBossInfo> const& bosses)
+{
+    InstanceScript* inst = GetInstanceScript(bot);
+    uint32 const mask = inst ? inst->GetCompletedEncounterMask() : 0u;
+    return DcBossOrdering::ProgressFloor(bosses, [inst, mask](DungeonBossInfo const& info)
+    {
+        return (info.encounterIndex < 32 && (mask & (1u << info.encounterIndex))) ||
+               DcAnchorDoneByInstanceScript(info, inst);
+    });
+}
+bool DcTargeting::HoldAtShutDoors(Player* bot, std::vector<DungeonBossInfo>& bosses)
+{
+    // Inside the run wing the door is behind the party.
+    char const* region = DcNavPenaltyRegistry::WingRegionAt(bot->GetMapId(), bot->GetPositionX(),
+                                                            bot->GetPositionY(), bot->GetPositionZ());
+    if (region && DcRunWing::FenceWing(bot) == region)
+        return false;
+
+    // From the far end of the other wing, too.
+    constexpr float DOOR_SEARCH = 400.0f;
+    return DcBossOrdering::HoldAtShutDoors(bosses, [bot](uint32 entry)
+    {
+        GameObject* door = bot->FindNearestGameObject(entry, DOOR_SEARCH);
+        return door && door->GetGoState() == GO_STATE_READY;
+    });
+}
+void DcTargeting::ForgetPassedCommit(Player* bot, AiObjectContext* context)
+{
+    if (!bot || !context)
+        return;
+    std::vector<DungeonBossInfo> bosses =
+        context->GetValue<std::vector<DungeonBossInfo>>(DcKey::DungeonBosses)->Get();
+    bool const held = HoldAtShutDoors(bot, bosses);
+    std::optional<uint32> const floor = ProgressFloor(bot, bosses);
+    auto const passed = [floor](DungeonBossInfo const& info)
+    { return DcBossOrdering::IsPassedObjective(info, floor); };
+    if (!held && std::none_of(bosses.begin(), bosses.end(), passed))
+        return;
+    ResetCompletionLatchesForNewInstance(bot, context);
+    uint32 const committed = context->GetValue<uint32>(DcKey::StickyBoss)->Get();
+    for (DungeonBossInfo const& info : bosses)
+        if (info.entry == committed && (held || passed(info)))
+            context->GetValue<uint32>(DcKey::StickyBoss)->Set(0u);
+    // The cached pick may predate this `dc on`.
+    context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
 }
 bool DcTargeting::IsRoomClearActive(Player* bot, AiObjectContext* ctx)
 {

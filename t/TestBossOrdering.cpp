@@ -6,6 +6,7 @@
 #include "gtest/gtest.h"
 
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
@@ -142,4 +143,107 @@ TEST(DcBossOrderingTest, AdvanceUsesOrderKeyNotRawEncounterIndex)
     auto pick = Held(cands, /*stickyEntry*/ 50, /*orderKey*/ 7);
     ASSERT_TRUE(pick.has_value());
     EXPECT_EQ(pick->entry, 100u) << "advance must key on BossOrderKey, not encounterIndex";
+}
+
+// --- progress floor: a fresh pick starts past what the party has done ------
+
+namespace
+{
+    DungeonBossInfo O(uint32 entry, uint32 orderKey)
+    {
+        DungeonBossInfo o = B(entry, orderKey);
+        o.kind = DungeonAnchorKind::Objective;
+        o.passedWithBoss = true;
+        return o;
+    }
+
+    std::optional<uint32> Floor(std::vector<DungeonBossInfo> const& bosses, std::unordered_set<uint32> const& done)
+    {
+        return DcBossOrdering::ProgressFloor(bosses,
+            [&done](DungeonBossInfo const& info) { return done.count(info.entry) != 0; });
+    }
+
+    std::optional<DungeonBossInfo> FreshPast(std::vector<DungeonBossInfo> const& cands, uint32 floor)
+    {
+        return DcBossOrdering::PickTarget(cands, 0, 0, false, floor);
+    }
+}
+
+TEST(DcBossOrderingTest, FloorIsTheFurthestBossWithNothingStandingBefore)
+{
+    std::vector<DungeonBossInfo> bosses{B(10, 0), O(1, 1), B(20, 1), B(30, 2)};
+    EXPECT_EQ(Floor(bosses, {}), std::nullopt);
+    EXPECT_EQ(Floor(bosses, {10}), std::optional<uint32>(0));
+    EXPECT_EQ(Floor(bosses, {10, 20}), std::optional<uint32>(1));
+}
+
+TEST(DcBossOrderingTest, ALaterBossKilledOutOfOrderSetsNoFloor)
+{
+    std::vector<DungeonBossInfo> bosses{B(10, 0), B(20, 1), B(30, 2)};
+    EXPECT_EQ(Floor(bosses, {30}), std::nullopt);
+    EXPECT_EQ(Floor(bosses, {10, 30}), std::optional<uint32>(0));
+}
+
+TEST(DcBossOrderingTest, AStandingBossSharingAKeyHoldsTheFloorBelowIt)
+{
+    std::vector<DungeonBossInfo> bosses{B(10, 0), B(20, 1), B(21, 1)};
+    EXPECT_EQ(Floor(bosses, {10, 20}), std::optional<uint32>(0));
+}
+
+TEST(DcBossOrderingTest, ABossSkippedByDesignDoesNotHoldTheFloor)
+{
+    std::vector<DungeonBossInfo> bosses{B(10, 0), B(20, 1)};
+    bosses[0].skipByDesign = true;
+    EXPECT_EQ(Floor(bosses, {20}), std::optional<uint32>(1));
+}
+
+TEST(DcBossOrderingTest, FreshPickSkipsObjectivesBehindTheFloor)
+{
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 0), O(3, 1)};
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 3u);
+}
+
+TEST(DcBossOrderingTest, AnObjectiveThatDidNotOptInIsNeverPassed)
+{
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 1)};
+    cands[0].passedWithBoss = false;
+    EXPECT_EQ(FreshPast(cands, 1)->entry, 1u);
+}
+
+TEST(DcBossOrderingTest, TheFloorNeverSkipsABoss)
+{
+    std::vector<DungeonBossInfo> cands{O(1, 0), B(20, 0), O(3, 1)};
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 20u);
+}
+
+TEST(DcBossOrderingTest, AnObjectiveOnTheWayOnIsStillFirst)
+{
+    // It opens the way to the next boss, so it sorts after the one that is dead.
+    std::vector<DungeonBossInfo> cands{O(1, 1), B(20, 2)};
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 1u);
+}
+
+TEST(DcBossOrderingTest, AnObjectiveIsNotPassedWhileItsDoorIsShut)
+{
+    constexpr uint32 DOOR = 500;
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 0), O(3, 1)};
+    cands[0].passedDoorEntry = DOOR;
+
+    DcBossOrdering::HoldAtShutDoors(cands, [](uint32) { return false; });
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 3u);
+
+    DcBossOrdering::HoldAtShutDoors(cands, [](uint32 entry) { return entry == DOOR; });
+    EXPECT_EQ(FreshPast(cands, 0)->entry, 1u);
+}
+
+TEST(DcBossOrderingTest, OnlyPassedObjectivesLeftAreStillWalked)
+{
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 1)};
+    EXPECT_EQ(FreshPast(cands, 1)->entry, 1u);
+}
+
+TEST(DcBossOrderingTest, ACommitIgnoresTheFloor)
+{
+    std::vector<DungeonBossInfo> cands{O(1, 0), O(2, 1)};
+    EXPECT_EQ(DcBossOrdering::PickTarget(cands, 1, 0, true, 1u)->entry, 1u);
 }

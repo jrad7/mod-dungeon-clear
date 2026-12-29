@@ -5,6 +5,8 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,7 @@
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "TestRun/DcTestDungeonRegistry.h"
 
@@ -563,4 +566,115 @@ TEST(DcRunWingTest, BaelGarCompletesTheDetentionBlockAndThaurissanTheUpperCity)
     EXPECT_TRUE(DcRunWing::TerminalDone(uc, ucList, 1u << 18, false));
     // Bael'Gar is not in an Upper City list.
     EXPECT_FALSE(DcRunWing::TerminalDone(db, ucList, 1u << 8, true));
+}
+
+// ---- where a new run starts --------------------------------------------------
+
+namespace
+{
+    bool Dead(DungeonBossInfo const& b, uint32 mask)
+    {
+        return b.kind == DungeonAnchorKind::Boss && (mask & (1u << b.encounterIndex)) != 0;
+    }
+
+    std::optional<uint32> Floor(std::vector<DungeonBossInfo> const& wing, uint32 mask)
+    {
+        return DcBossOrdering::ProgressFloor(wing, [mask](DungeonBossInfo const& b) { return Dead(b, mask); });
+    }
+
+    // The first pick of a new run: the wing's list, the kill mask, no committed target.
+    DungeonBossInfo FirstPick(std::vector<DungeonBossInfo> const& wing, uint32 mask)
+    {
+        std::vector<DungeonBossInfo> cands;
+        for (DungeonBossInfo const& b : wing)
+            if (!Dead(b, mask))
+                cands.push_back(b);
+        return *DcBossOrdering::PickTarget(cands, 0, 0, false, Floor(wing, mask));
+    }
+
+    std::vector<DungeonBossInfo> UbrsList()
+    {
+        return DcRunWing::FilterToWing(
+            BossRosterRegistry::Apply(BRS, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL), BrsRoster()),
+            *DungeonWingRegistry::FindWing(Brs(), "ubrs"));
+    }
+}
+
+TEST(DcRunWingTest, ANewUbrsRunStartsPastTheGatesOnceEmberseerIsDead)
+{
+    EXPECT_EQ(FirstPick(UbrsList(), 0).name, "Dragonspine Door");
+    // Emberseer and the three gates before it share order key 9.
+    std::vector<DungeonBossInfo> const ubrs = UbrsList();
+    auto const next = std::find_if(ubrs.begin(), ubrs.end(),
+        [](DungeonBossInfo const& b) { return BossOrderKey(b) > 9u; });
+    ASSERT_NE(next, ubrs.end());
+    EXPECT_EQ(FirstPick(ubrs, 1u << 9).entry, next->entry);
+    // Lower Blackrock Spire's kills say nothing about the upper wing.
+    EXPECT_EQ(FirstPick(UbrsList(), 0x1FFu).name, "Dragonspine Door");
+}
+
+TEST(DcRunWingTest, ANewUbrsRunAfterAWipeGoesOnFromTheLastDeadBoss)
+{
+    uint32 const emberseerAndSolakar = (1u << 9) | (1u << 10);
+    EXPECT_EQ(FirstPick(UbrsList(), emberseerAndSolakar).name, "Blackrock Stadium");
+    EXPECT_EQ(FirstPick(UbrsList(), emberseerAndSolakar | (1u << 11)).name, "The Beast");
+    EXPECT_EQ(FirstPick(UbrsList(), emberseerAndSolakar | (1u << 11) | (1u << 12)).entry, 10363u);
+}
+
+// With mod-individual-progression's SQL but not its code, the Dragonspine Door is shut again after the instance unloads.
+TEST(DcRunWingTest, ANewUbrsRunOpensTheDragonspineDoorAgainWhenItIsShut)
+{
+    std::vector<DungeonBossInfo> ubrs = UbrsList();
+    std::vector<uint32> asked;
+    EXPECT_TRUE(DcBossOrdering::HoldAtShutDoors(
+        ubrs, [&asked](uint32 entry) { asked.push_back(entry); return true; }));
+    EXPECT_EQ(asked, std::vector<uint32>{DcBlackrockSpire::GO_DRAGONSPINE_DOOR});
+    EXPECT_EQ(FirstPick(ubrs, 1u << 9).name, "Dragonspine Door");
+    EXPECT_EQ(FirstPick(ubrs, (1u << 9) | (1u << 11)).name, "Dragonspine Door");
+}
+
+// The shut door holds a party outside the ubrs region only: one that comes back inside it is not sent down to a door
+// behind it (DcTargeting::HoldAtShutDoors).
+TEST(DcRunWingTest, TheUbrsRegionBeginsAtTheDragonspineDoor)
+{
+    auto const inside = [](float x, float y, float z)
+    {
+        char const* region = DcNavPenaltyRegistry::WingRegionAt(BRS, x, y, z);
+        return region && std::string("ubrs") == region;
+    };
+    EXPECT_FALSE(inside(78.5f, -225.0f, 49.8f)) << "instance portal";
+    EXPECT_FALSE(inside(105.0f, -320.0f, 65.5f)) << "the door event's stand point";
+    EXPECT_FALSE(inside(121.4f, -316.7f, 71.0f)) << "landing in front of the door";
+    EXPECT_FALSE(inside(-22.6f, -486.2f, 90.8f)) << "Wyrmthalak, the end of the lower wing";
+    EXPECT_TRUE(inside(131.0f, -318.0f, 71.0f)) << "just inside the door";
+    EXPECT_TRUE(inside(124.8f, -298.0f, 70.9f)) << "rune room 3";
+    EXPECT_TRUE(inside(144.4f, -258.0f, 95.7f)) << "Emberseer's room";
+    EXPECT_TRUE(inside(109.1f, -310.0f, 107.2f)) << "upper floor above the door";
+    EXPECT_TRUE(inside(118.0f, -420.0f, 111.0f)) << "Blackrock Stadium";
+}
+
+TEST(DcRunWingTest, OnlyUbrsObjectivesOptInToBeingPassed)
+{
+    for (BossRosterPatch const& patch : BossRosterRegistry::AllPatches())
+        for (DungeonBossInfo const& a : patch.add)
+            EXPECT_EQ(a.passedWithBoss, patch.mapId == BRS && a.kind == DungeonAnchorKind::Objective) << a.name;
+}
+
+// Anger'rel carries the Tomb of the Seven's kill bit and dies first: after a wipe the event must still be walked.
+TEST(DcRunWingTest, TheTombOfTheSevenIsNotPassedWhenAngerrelIsDead)
+{
+    std::vector<DungeonBossInfo> const uc =
+        DcRunWing::FilterToWing(BrdRoster(), *DungeonWingRegistry::FindWing(Brd(), "brd-uc"));
+    uint32 const throughAngerrel = 0x1FFFFu;
+    auto const tomb = std::find_if(uc.begin(), uc.end(), [](DungeonBossInfo const& b)
+        { return b.entry == BossRosterRegistry::ObjectiveEntry(6); });
+    ASSERT_NE(tomb, uc.end());
+    EXPECT_EQ(BossOrderKey(*tomb), 16u);
+    ASSERT_GE(Floor(uc, throughAngerrel).value_or(0u), 16u);
+    EXPECT_FALSE(DcBossOrdering::IsPassedObjective(*tomb, Floor(uc, throughAngerrel)));
+    // The first pick is the one with no floor at all: the first anchor still a candidate.
+    auto const first = std::find_if(uc.begin(), uc.end(),
+        [throughAngerrel](DungeonBossInfo const& b) { return !Dead(b, throughAngerrel); });
+    ASSERT_NE(first, uc.end());
+    EXPECT_EQ(FirstPick(uc, throughAngerrel).entry, first->entry);
 }

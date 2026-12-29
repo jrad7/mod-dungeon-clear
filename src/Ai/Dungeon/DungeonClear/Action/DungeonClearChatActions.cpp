@@ -424,6 +424,7 @@ bool DcOnAction::Execute(Event event)
     // teardown alongside the rest of the run state).
     context->GetValue<DungeonClearSwimState&>(DcKey::SwimState)->Get().Reset();
 
+    DcTargeting::ForgetPassedCommit(bot, context);
     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
     std::string const target = next.has_value() ? next->name : "the next boss";
     // Say which wing was picked: a bare `dc on` at the shared Blackrock Spire
