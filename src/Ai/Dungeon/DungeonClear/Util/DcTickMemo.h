@@ -59,6 +59,16 @@ struct DcTickMemo
     // trigger on the same tick.
     std::int8_t noStopZone = -1;
 
+    // Patrol forecast for the same target, current tank position and planned
+    // camp. Pull and Advance can ask for precisely this probe in one tick.
+    struct PatrolProbe
+    {
+        std::uint64_t target = 0, tracked = 0, patrol = 0;
+        float tank[3]{}, camp[3]{};
+        std::uint32_t remaining = 0;
+        bool safe = false;
+    } patrolProbe;
+
     // CROSS-LEVEL reachability probes taken this tick, keyed by the candidate's
     // raw GUID. Each miss is a full PathGenerator query, and the follower assist
     // pickers re-ask for the SAME candidates every tick: they rank every attacker

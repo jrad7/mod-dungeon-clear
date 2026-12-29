@@ -12,6 +12,7 @@
 #include "Position.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLabTap.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPatrolGate.h"
+#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 
 // Advanced-pull (LOS pull-to-camp) sub-phase. The leader's private control state
 // AND the cross-context signal followers read to decide when to hold + go passive
@@ -317,6 +318,8 @@ struct DcPullContext
                                                  // exactly one owner moves the camp
                                                  // on any tick and it can never
                                                  // silently freeze between them.
+
+    ObjectGuid prospectiveCampTarget;           // Idle pull that selected this camp
 
     // --- bystander-detour borrow (approach, above commit range) -----------
     // The tank's walk out to the chosen pack normally belongs to Advance. When a
@@ -632,6 +635,12 @@ struct DcPullContext
                camp.GetPositionZ() != 0.0f;
     }
 
+    bool HasProspectiveCampFor(ObjectGuid target, uint32 nowMs) const
+    {
+        return !prospectiveCampTarget.IsEmpty() && prospectiveCampTarget == target && HasCamp() &&
+               nowMs - campPublishedMs < DC_CAMP_PUBLISH_FRESH_MS;
+    }
+
     // A camp fight that stays ON the camp: a scripted stage, or a room-clear pull in
     // a boxed room (roomCampFight). The tank's camp leash in Engage, the follower
     // hold that survives Engage and the assist stand-downs all key on this.
@@ -641,16 +650,20 @@ struct DcPullContext
     // can never forget the freshness stamp that keeps Advance's scout camp-
     // trailing from wrestling the same camp on the same tick (the silent camp-
     // freeze bug class). Every PULL-side camp MOVE goes through here.
-    void PublishCamp(Position const& p, uint32 nowMs)
+    void PublishCamp(Position const& p, uint32 nowMs, ObjectGuid prospectiveTarget = {})
     {
         camp = p;
-        campPublishedMs = nowMs;
+        TouchCampOwnership(nowMs, prospectiveTarget);
     }
 
     // Re-assert pull ownership of the CURRENT (unchanged) camp — "no change is
     // still an ownership decision": a successful camp computation that the
     // hysteresis keeps must still hold the camp against Advance's trailing.
-    void TouchCampOwnership(uint32 nowMs) { campPublishedMs = nowMs; }
+    void TouchCampOwnership(uint32 nowMs, ObjectGuid prospectiveTarget = {})
+    {
+        campPublishedMs = nowMs;
+        prospectiveCampTarget = prospectiveTarget;
+    }
 };
 
 #endif

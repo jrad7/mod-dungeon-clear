@@ -10,6 +10,7 @@
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "Timer.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPatrolIntercept.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
 #include <algorithm>
@@ -61,6 +62,8 @@ struct DcGiveUpList
 
 struct DcApproachState
 {
+    DcPatrolIntercept::State patrolIntercept;
+
     // --- per-approach stuck / recovery watchdogs (nav review F11) ---------
     // Four instances of the shared DcProgressWatchdog replace the per-movement-
     // mode stuck counters that had accreted one at a time. Two watch DISPLACEMENT

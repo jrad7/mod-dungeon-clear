@@ -1074,6 +1074,13 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
             break;
     }
 
+    if (DcPatrolIntercept::TryHold(bot, context, target))
+    {
+        appr.engageWalkTarget.Clear();
+        appr.engageWalkWatchTarget.Clear();
+        return true;
+    }
+
     // A walk-in that is not getting any nearer is given up and the tick handed to
     // Advance (DungeonClearMath::EngageWalkGivenUp). Out of combat only: in a
     // fight the combat engine owns the tank and the gap is no measure of anything.

@@ -101,6 +101,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStratTrapAlley.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcFirstContact.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPatrolIntercept.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPullBrake.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
 #include "TestRun/DcTestDriver.h"
@@ -411,6 +412,7 @@ public:
             return;
 
         DcPullBrake::OnEnterCombat(player);
+        DcPatrolIntercept::OnEnterCombat(player);
         // Same 0->1 edge: a new fight restarts the threat-lead clock.
         DcLeaderSignal::NoteLeaderEnterCombat(player);
         // Same hook, second reader: `enemy` was discarded here for as long as this

@@ -1236,13 +1236,15 @@ DungeonClear.PullDynamicRollInLead = 8.0
 
 #
 #    DungeonClear.PullPatrolWait
-#        Dynamic mode only. A human tank times pulls around patrols. When the ONLY
-#        thing pushing a pack's aggro estimate over the Leeroy ceiling is a lone
+#        Master switch for waiting on patrols. Before a trash pull in any mode,
+#        the tank can hold for up to 7 seconds if a patrol is approaching the
+#        fight and the nearby party can safely wait.
+#        In Dynamic mode, when the only thing pushing the estimate over the Leeroy ceiling is a lone
 #        DB-authored patroller in chain range — the estimate WITHOUT it is a clean
 #        small Leeroy — the tank holds at its commit range and waits the patrol out
 #        instead of committing the heavier Advanced pull, then Leeroys the moment the
-#        patrol walks off. While holding, the addon shows "Waiting for patrol". Set
-#        to 0 to disable (commit the Advanced verdict immediately, the old behaviour).
+#        patrol walks off. The addon shows "Waiting for patrol" for the Dynamic wait.
+#        Set to 0 to disable both waits.
 #        Formation/linked patrollers don't count — you cannot wait out half a pack.
 #
 #        Default: 1 (enabled)
@@ -1256,7 +1258,8 @@ DungeonClear.PullPatrolWait = 1
 #        before giving up and committing the Advanced verdict anyway — so a patrol
 #        that is parked on a stationary waypoint, or pacing very slowly, can't stall
 #        the run indefinitely. The clock starts when the tank reaches commit range
-#        and the contention is confirmed.
+#        and the contention is confirmed. An earlier forecast wait does not use
+#        this budget.
 #
 #        Default: 8.0
 #

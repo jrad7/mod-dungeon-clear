@@ -666,8 +666,9 @@ inline constexpr DcSettingDef kDcSettings[] =
     // rolls earlier alongside the tank. See DcLeaderSignal::IsLeaderDynamicScouting.
     { "PullDynamicRollInLead", DcType::Float,  8,   0,  30,  true  },
 
-    // Patrol-wait (Dynamic mode only). A human tank times pulls around patrols. When
-    // the ONLY thing pushing a pack's aggro estimate over the Leeroy ceiling is a
+    // Patrol-wait controls both the pre-pull spline forecast and Dynamic's
+    // pack-size wait. The forecast has a separate seven-second safety limit.
+    // In Dynamic mode, when the ONLY thing pushing the estimate over the Leeroy ceiling is a
     // lone DB-authored patroller in chain range (the estimate without it is a clean
     // small Leeroy), the tank holds at commit range and waits the patrol out instead
     // of committing the heavier Advanced maneuver, then Leeroys once it passes.
