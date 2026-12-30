@@ -44,6 +44,7 @@ namespace
             RegisterBlackwingLairRoster(t);
             RegisterDeadminesRoster(t);
             RegisterWailingCavernsRoster(t);
+            RegisterGnomereganRoster(t);
             RegisterBlackfathomDeepsRoster(t);
             RegisterStratholmeRoster(t);
             RegisterDireMaulRoster(t);

@@ -605,6 +605,7 @@ namespace
             RegisterBlackrockSpireEvents(t);
             RegisterDeadminesEvents(t);
             RegisterWailingCavernsEvents(t);
+            RegisterGnomereganEvents(t);
             RegisterBlackfathomDeepsEvents(t);
             RegisterStratholmeEvents(t);
             RegisterUldamanEvents(t);

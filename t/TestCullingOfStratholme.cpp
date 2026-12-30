@@ -829,10 +829,8 @@ TEST(CullingOfStratholme, EscortLegsAreGatedOnTheCounterBehindALeadingMoveTo)
         EventStep const& escort = ev->steps.back();
         EXPECT_EQ(escort.kind, EventStepKind::EscortCreature) << leg.what;
         EXPECT_EQ(escort.creatureEntry, NPC_ARTHAS) << leg.what;
-        // Arthas is faction 2076 throughout, so the driver's START branch (which
-        // needs the idle faction 35) never fires and the RESUME branch does all the
-        // work. RESUME requires BOTH a non-negative instanceDataId and a
-        // non-negative gossip option.
+        // Arthas uses a scripted escort AI. The RESUME branch requires both a
+        // non-negative instanceDataId and a non-negative gossip option.
         EXPECT_EQ(escort.gossipOption, 0) << leg.what;
         EXPECT_EQ(escort.instanceDataId, static_cast<int32>(DATA_ARTHAS_EVENT)) << leg.what;
         EXPECT_EQ(escort.instanceDataMin, leg.doneMin) << leg.what;

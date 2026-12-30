@@ -37,6 +37,7 @@
 #include "Position.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "SmartAI.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
@@ -1509,13 +1510,7 @@ bool DungeonClearClearStalledAction::Execute(Event /*event*/)
 
 namespace
 {
-    // --- EscortCreature (Wailing Caverns' Disciple of Naralex) helpers -------
-
-    // Friendly template faction the Disciple carries while IDLE at spawn (creature
-    // template 3678, faction 35). His SmartAI flips it to 250 the instant the
-    // gossip starts the escort, and back to 35 if he dies and respawns — so this
-    // is the single "needs (re)starting" signal the step keys self-heal on.
-    constexpr uint32 DC_ESCORT_IDLE_FACTION = 35;
+    // --- EscortCreature helpers ---------------------------------------------
 
     // The escort owns the tick by FOLLOWING; these size that follow.
     constexpr float DC_ESCORT_FOLLOW_ARRIVE = 3.0f;   // hold once within this of the slot
@@ -1668,6 +1663,7 @@ bool DungeonClearEngageActionBase::DriveEscortCreature(EventStep const& step,
 
     float const searchR = step.radius > 0.0f ? step.radius : 80.0f;
     Creature* escortee = bot->FindNearestCreature(step.creatureEntry, searchR, /*alive*/ true);
+    auto* smart = escortee ? dynamic_cast<SmartAI*>(escortee->AI()) : nullptr;
 
     // Escortee absent (died and mid-respawn, or briefly out of the grid). Hold and
     // let the watchdog flag a genuine never-returns stall; the start branch below
@@ -1746,11 +1742,13 @@ bool DungeonClearEngageActionBase::DriveEscortCreature(EventStep const& step,
         prog.escortCombatWedgeMs = 0;
 
     // (Re)start: idle at spawn (never started, or reset to idle after dying). Walk
-    // to gossip range and start his scripted escort. Folded into the step (not a
+    // to gossip range and start the SmartAI escort. Folded into the step (not a
     // separate step-0 Gossip) so a Persistent event — which never auto-rewinds to
-    // step 0 — still recovers when he dies mid-escort. Idempotent: once started his
-    // faction is 250 and this is skipped.
-    if (escortee->GetFaction() == DC_ESCORT_IDLE_FACTION)
+    // step 0 — still recovers when the escortee dies mid-escort. SmartAI owns the
+    // escort state: the Disciple of Naralex changes faction when he starts, but
+    // Blastmaster Emi Shortfuse keeps hers, so key on the escort state instead.
+    if (smart && !smart->HasEscortState(SMART_ESCORT_ESCORTING) &&
+        escortee->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP) && step.gossipOption >= 0)
     {
         SetPhase(context, "escort");
         if (!bot->IsWithinDistInMap(escortee, 5.0f))
@@ -1765,7 +1763,8 @@ bool DungeonClearEngageActionBase::DriveEscortCreature(EventStep const& step,
         DcMovement::StopBot(bot, DcMovement::Stop::Soft);
         // Same rule as the resume branch below: a refused select is not progress,
         // and hiding it behind a reset clock costs a whole run to diagnose.
-        if (!DungeonEventExecutor::SelectGossip(bot, escortee, step.gossipOption))
+        if (!DungeonEventExecutor::SelectGossip(bot, escortee, step.gossipOption) ||
+            !smart->HasEscortState(SMART_ESCORT_ESCORTING))
         {
             EscortWatchdog(botAI, context, prog, now, /*keepingUp*/ false,
                            escortee->GetName());
