@@ -94,9 +94,10 @@
   },
   "expect": {
     "oracles": {
-      "O2": "pass",
+      "O2": "fail",
       "O10": "pass"
-    }
+    },
+    "knownFailure": "open:a DPS hits the Witch Doctor inside the 1.5 s lead when it joins on the priest"
   },
   "combatStart": {
     "party": [

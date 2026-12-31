@@ -129,13 +129,14 @@ frames and events. That batch still ran on to a later pack, so the
 recordings do not end where the scenarios now do.
 
 Both scenarios end once the Shadowcaster and the Witch Doctor are dead,
-with a 55 s timeout. In one live pair `direct` passed in 10.0 s. `flee`
-killed both in 6.5 s with no deaths but failed O2: the Witch Doctor
-joined on the priest, and a DPS hit it 0.2 s after the tank's first hit,
-inside the 1.5 s lead. `flee` records that as an open known failure, so a
-batch reports it as `expected-fail` (`x`). An `unexpected-pass` there
-means no early hit happened in that run. Successful playback alone is not
-a passing calibration.
+with a 55 s timeout. In three live pairs all six runs killed both with no
+deaths in 6.2 to 10.0 s. O2 failed in the four runs where the Witch Doctor
+joined on the priest: a DPS hit it 0.0 to 0.4 s after the tank's first
+hit, inside the 1.5 s lead. That was every `flee` run and one `direct`
+run. In the other two `direct` runs it joined on the warrior and O2
+passed. Both scenarios record the early hit as an open known failure, so
+a batch reports `expected-fail` (`x`), or `unexpected-pass` (`U`) for a
+run without one. Successful playback alone is not a passing calibration.
 
 To repeat in game, set `DungeonClear.Lab.MaxParties = 1` to reuse one
 party and run the two scenarios together:
