@@ -175,10 +175,8 @@ void RegisterHallsOfStoneEvents(std::vector<DungeonEvent>& out)
     // The primitive has TWO gossip branches and, with a plain boss-entry gate,
     // NEITHER of them fires for Brann:
     //
-    //   * The START branch is gated on `escortee->GetFaction() ==
-    //     DC_ESCORT_IDLE_FACTION`, which is 35. That is the Wailing Caverns
-    //     model, where an idle escortee sits at faction 35 until talked to.
-    //     Brann is faction 1665 the whole way, so this branch is dead for him.
+    //   * The START branch requires SmartAI, as used by the Disciple of Naralex.
+    //     Brann uses a scripted escort AI, so this branch does not apply.
     //   * The RESUME branch — walk up to a paused, gossip-offering escortee and
     //     re-select the option — is gated on `step.instanceDataId >= 0`, i.e. it
     //     arms ONLY for an escort carrying an instance-data completion gate.

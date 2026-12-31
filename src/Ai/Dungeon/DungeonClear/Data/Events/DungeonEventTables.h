@@ -68,6 +68,7 @@ void RegisterBlackrockDepthsEvents(std::vector<DungeonEvent>& out);
 void RegisterBlackrockSpireEvents(std::vector<DungeonEvent>& out);
 void RegisterDeadminesEvents(std::vector<DungeonEvent>& out);
 void RegisterWailingCavernsEvents(std::vector<DungeonEvent>& out);
+void RegisterGnomereganEvents(std::vector<DungeonEvent>& out);
 void RegisterStratholmeEvents(std::vector<DungeonEvent>& out);
 void RegisterUldamanEvents(std::vector<DungeonEvent>& out);
 void RegisterScholomanceEvents(std::vector<DungeonEvent>& out);
@@ -4489,8 +4490,8 @@ namespace DcCullingOfStratholme
     // npc_escortAI is started WITHOUT a player GUID, so there is no 100yd
     // player-distance despawn the way Thrall has one.
     //
-    // He therefore never takes the escort driver's START branch, which requires the
-    // idle faction 35. Everything on this map runs through the RESUME branch
+    // He therefore never takes the escort driver's SmartAI START branch.
+    // Everything on this map runs through the RESUME branch
     // instead: he raises UNIT_NPC_FLAG_GOSSIP at five checkpoints (WP8, WP20, WP31,
     // WP45, WP54), the driver walks to 5yd and selects option 0, and his script
     // advances the counter and clears the flag. Exactly the Thrall model, minus the
@@ -5882,6 +5883,7 @@ void RegisterBlackrockSpireRoster(std::vector<BossRosterPatch>& t);
 void RegisterBlackwingLairRoster(std::vector<BossRosterPatch>& t);
 void RegisterDeadminesRoster(std::vector<BossRosterPatch>& t);
 void RegisterWailingCavernsRoster(std::vector<BossRosterPatch>& t);
+void RegisterGnomereganRoster(std::vector<BossRosterPatch>& out);
 void RegisterBlackfathomDeepsRoster(std::vector<BossRosterPatch>& t);
 void RegisterStratholmeRoster(std::vector<BossRosterPatch>& t);
 void RegisterDireMaulRoster(std::vector<BossRosterPatch>& t);

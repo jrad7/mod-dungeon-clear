@@ -149,8 +149,7 @@ TEST(DungeonEventHallsOfStoneTest, BrannObjectivesArePersistentAndOwnTheirMoveme
 // the Kaddrak marker.
 //
 // It is not. DriveEscortCreature has two gossip branches and BOTH are gated:
-//   * the START branch on `escortee->GetFaction() == 35` (the Wailing Caverns
-//     idle-faction model) — Brann is faction 1665 the whole way, so it is dead;
+//   * the START branch requires SmartAI; Brann uses a scripted escort AI;
 //   * the RESUME branch, which is the one Brann's shape needs, on
 //     `step.instanceDataId >= 0`.
 // Drop the data gate and neither branch fires: the party finds Brann, follows

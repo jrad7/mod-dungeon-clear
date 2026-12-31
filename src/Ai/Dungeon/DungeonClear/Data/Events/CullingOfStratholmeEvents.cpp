@@ -222,8 +222,8 @@ void RegisterCullingOfStratholmeEvents(std::vector<DungeonEvent>& out)
     // (tp-20260907-140341-2 is the same deadlock one step further out, on Pit of
     // Saron's ledge.) Its radius matches the anchor's so arrival and step 0 agree.
     //
-    // THE DRIVER'S RESUME BRANCH IS THE WHOLE MECHANISM. Arthas keeps faction 2076
-    // throughout, so the START branch (faction 35) never fires; instead he raises
+    // The driver's START branch is for SmartAI escorts; Arthas uses a scripted
+    // escort AI, so the RESUME branch handles his gossip. He raises
     // UNIT_NPC_FLAG_GOSSIP at waypoint 8 with the counter at FINISHED_INTRO, the
     // driver walks to 5 yards and selects option 0 ("Yes, my Prince. We are
     // ready."), and ACTION_START_CITY takes him on. Thrall's model verbatim.

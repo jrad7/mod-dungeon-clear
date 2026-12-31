@@ -1027,6 +1027,56 @@ TEST(BossRosterRegistryTest, WailingCavernsEscortObjectiveSortsBeforeMutanus)
     EXPECT_LT(escortIdx, mutanusIdx);
 }
 
+TEST(BossRosterRegistryTest, GnomereganEscortPrecedesGrubbisWithoutReplacingStaticBosses)
+{
+    constexpr uint32 mapId = 90;
+    std::vector<DungeonBossInfo> base = {
+        Boss(7079, 1, "Viscous Fallout", mapId),
+        Boss(6235, 3, "Electrocutioner 6000", mapId),
+        Boss(6229, 4, "Crowd Pummeler 9-60", mapId),
+        Boss(7800, 5, "Mekgineer Thermaplugg", mapId),
+    };
+    auto const out = BossRosterRegistry::Apply(
+        mapId, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL), base);
+
+    // The four static bosses stay; the escort objective and Grubbis are added.
+    ASSERT_EQ(out.size(), 6u);
+    int escortIdx = -1, grubbisIdx = -1, viscousIdx = -1, electroIdx = -1;
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        if (out[i].kind == DungeonAnchorKind::Objective && out[i].eventId == 1) escortIdx = static_cast<int>(i);
+        if (out[i].entry == 7361) grubbisIdx = static_cast<int>(i);
+        if (out[i].entry == 7079) viscousIdx = static_cast<int>(i);
+        if (out[i].entry == 6235) electroIdx = static_cast<int>(i);
+    }
+    ASSERT_GE(escortIdx, 0);
+    ASSERT_GE(grubbisIdx, 0);
+
+    // Grubbis has no static spawn: he is added as a combat boss on his real
+    // kill bit 2, and the escort keys at the same bit.
+    EXPECT_EQ(out[grubbisIdx].kind, DungeonAnchorKind::Boss);
+    EXPECT_EQ(out[grubbisIdx].encounterIndex, 2u);
+    EXPECT_EQ(out[escortIdx].encounterIndex, 2u);
+    EXPECT_FLOAT_EQ(out[escortIdx].arriveRadius, 18.0f);
+
+    // Upper tunnels first: escort -> Grubbis -> Viscous -> Electrocutioner.
+    EXPECT_LT(escortIdx, grubbisIdx);
+    EXPECT_LT(grubbisIdx, viscousIdx);
+    EXPECT_LT(viscousIdx, electroIdx);
+
+    DungeonEvent const* escort = DungeonEventRegistry::Find(mapId, 1);
+    ASSERT_NE(escort, nullptr);
+    EXPECT_EQ(escort->activation, EventActivation::Anchored);
+    EXPECT_TRUE(escort->persistent);
+    ASSERT_FALSE(escort->steps.empty());
+    EventStep const& follow = escort->steps.back();
+    EXPECT_EQ(follow.kind, EventStepKind::EscortCreature);
+    EXPECT_EQ(follow.creatureEntry, 7998u);   // Blastmaster Emi Shortfuse
+    EXPECT_EQ(follow.gossipOption, 0);
+    EXPECT_EQ(follow.escortDoneEntry, 7361u); // Grubbis
+    EXPECT_EQ(follow.escortDoneBit, 2);
+}
+
 // Sethekk Halls (556): the forced-Anzu objective and its room pre-clear.
 //
 // REGRESSION GUARD for a live heroic failure: the tank walked to the Anzu summon
