@@ -89,7 +89,7 @@
     "PullSetting": 2
   },
   "goal": {
-    "kill": "pack:bend",
+    "kill": ["pack:target", "pack:witch-doctor"],
     "timeoutS": 55
   },
   "expect": {
