@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -52,6 +53,224 @@ namespace DcLabScenario
                 return false;
             for (Value const& e : v.arr)
                 out.push_back(e.AsU64());
+            return true;
+        }
+
+        // Unlike a permissive catalog lookup, staging must never truncate a
+        // fractional ID or turn a negative value into a different spawn.
+        std::uint64_t ExactSpawn(Value const& id)
+        {
+            if (!id.IsNumber() || !(id.num > 0 && id.num <= 4294967295.0) || std::trunc(id.num) != id.num)
+                return 0;
+            return static_cast<std::uint64_t>(id.num);
+        }
+
+        bool ReadApproach(Value const& paths, CombatStart& stage, std::string& err)
+        {
+            if (!paths.IsArray() || paths.arr.empty())
+            {
+                err = "combatStart.approach must contain at least one recorded path";
+                return false;
+            }
+            std::set<std::size_t> slots;
+            for (Value const& item : paths.arr)
+            {
+                auto const& slot = item["slot"];
+                auto const& ms = item["durationMs"];
+                auto const& path = item["path"].arr;
+                if (!slot.IsNumber() || !(slot.num >= 0 && slot.num < stage.party.size()) ||
+                    std::trunc(slot.num) != slot.num || !slots.insert(static_cast<std::size_t>(slot.num)).second ||
+                    !ms.IsNumber() || !(ms.num >= 1 && ms.num <= 10000) || std::trunc(ms.num) != ms.num ||
+                    path.empty() || path.size() > 128)
+                {
+                    err = "combatStart.approach needs distinct party slots, 1..10000 durationMs and 1..128 points";
+                    return false;
+                }
+                CombatStart::Approach leg{static_cast<std::size_t>(slot.num), static_cast<std::uint32_t>(ms.num), {}, 0};
+                // The three required fields above fully specify a forced move.
+                // Reject unknown instructions rather than playing a different leg.
+                if (item.obj.size() != 3)
+                {
+                    err = "combatStart.approach accepts only slot, durationMs and path";
+                    return false;
+                }
+                Vec4 prev = stage.party[leg.slot];
+                float length = 0;
+                for (Value const& point : path)
+                {
+                    Vec4 p;
+                    if (point.arr.size() != 3 || !std::all_of(point.arr.begin(), point.arr.end(),
+                            [](Value const& n) { return n.IsNumber() && std::isfinite(n.num); }) || !ReadVec(point, p))
+                    {
+                        err = "combatStart.approach path needs finite [x,y,z] points";
+                        return false;
+                    }
+                    float d = std::hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+                    if (!(d >= 0.1f))
+                    {
+                        err = "combatStart.approach excludes the origin and repeated points";
+                        return false;
+                    }
+                    length += d;
+                    leg.path.push_back(p);
+                    prev = p;
+                }
+                leg.speed = length * 1000.0f / leg.durationMs;
+                if (!(leg.speed > 0.01f && leg.speed <= 28))
+                {
+                    err = "combatStart.approach speed outside native ground limits";
+                    return false;
+                }
+                stage.approach.push_back(std::move(leg));
+            }
+            return true;
+        }
+
+        bool ReadCombatStart(Value const& v, Scenario& sc, std::string& err)
+        {
+            auto exactPos = [](Value const& p, Vec4& pos)
+            {
+                return p.IsArray() && p.arr.size() == 4 &&
+                       std::all_of(p.arr.begin(), p.arr.end(), [](Value const& n)
+                       {
+                           return n.IsNumber() && std::isfinite(static_cast<float>(n.num));
+                       }) && ReadVec(p, pos, true);
+            };
+
+            if (!v.IsObject() || sc.human.slot >= 0 || sc.seedTarget)
+            {
+                err = "combatStart needs an object and cannot use a puppet or seedTarget";
+                return false;
+            }
+            CombatStart stage;
+            for (Value const& pos : v["party"].arr)
+            {
+                Vec4 p;
+                if (!exactPos(pos, p))
+                {
+                    err = "combatStart.party needs exact [x,y,z,o] positions";
+                    return false;
+                }
+                stage.party.push_back(p);
+            }
+            // A random roster always has five slots. For a named roster use
+            // the same parser as provisioning, before a party is queued.
+            std::size_t slots = DcTestComp::kPartySize;
+            if (!sc.comp.empty() && sc.comp != "random")
+            {
+                std::vector<DcTestComp::Slot> comp;
+                if (!ParseComp(sc.comp, 0, DcTestComp::Roster::WithDeathKnights, comp, &err))
+                    return false;
+                slots = comp.size();
+            }
+            if (stage.party.size() != slots)
+            {
+                err = "combatStart.party needs one position per party slot (expected " + std::to_string(slots) + ")";
+                return false;
+            }
+
+            auto readSlots = [&](Value const& obj, char const* key, std::vector<float>& values)
+            {
+                if (obj.Has(key))
+                {
+                    auto const& a = obj[key].arr;
+                    if (a.size() != stage.party.size())
+                    {
+                        err = std::string("combatStart requires one ") + key + " per slot";
+                        return false;
+                    }
+                    for (Value const& n : a)
+                    {
+                        float value = static_cast<float>(n.num);
+                        if (!n.IsNumber() || !std::isfinite(value) || n.num < 0 ||
+                            (std::string_view(key) == "healthPct" && !value) ||
+                            (std::string_view(key) != "threat" && n.num > 100))
+                        {
+                            err = std::string("combatStart invalid ") + key;
+                            return false;
+                        }
+                        values.push_back(value);
+                    }
+                }
+                else if (std::string_view(key) == "threat")
+                {
+                    values.resize(stage.party.size());
+                    values.front() = 250;
+                }
+                else
+                    values.assign(stage.party.size(), 100);
+                return true;
+            };
+            if (!readSlots(v, "healthPct", stage.healthPct) || !readSlots(v, "manaPct", stage.manaPct))
+                return false;
+
+            std::set<std::uint64_t> spawns;
+            auto addSpawn = [&](std::uint64_t id)
+            {
+                return id && sc.Keeps(id) && spawns.insert(id).second;
+            };
+            for (Value const& e : v["engaged"].arr)
+            {
+                CombatStart::Engaged mob{};
+                mob.spawnId = ExactSpawn(e["spawn"]);
+                if (!addSpawn(mob.spawnId) || !exactPos(e["pos"], mob.pos))
+                {
+                    err = "combatStart.engaged needs distinct kept native spawn IDs and exact [x,y,z,o] positions";
+                    return false;
+                }
+                if (e.Has("healthPct"))
+                {
+                    auto const& hp = e["healthPct"];
+                    if (!hp.IsNumber() || !(static_cast<float>(hp.num) > 0 && hp.num <= 100))
+                    {
+                        err = "combatStart.engaged healthPct must be in (0,100]";
+                        return false;
+                    }
+                    mob.healthPct = static_cast<float>(hp.num);
+                }
+                if (!readSlots(e, "threat", mob.threat))
+                    return false;
+                auto top = std::max_element(mob.threat.begin(), mob.threat.end());
+                if (!*top || std::count(mob.threat.begin(), mob.threat.end(), *top) != 1)
+                {
+                    err = "combatStart.engaged threat needs one positive highest value";
+                    return false;
+                }
+                mob.victim = static_cast<std::size_t>(top - mob.threat.begin());
+                stage.engaged.push_back(std::move(mob));
+            }
+            if (!v["engaged"].IsArray() || (stage.engaged.empty() && v["idle"].arr.empty()))
+            {
+                err = "combatStart needs an engaged array and at least one engaged or idle spawn";
+                return false;
+            }
+            if (v.Has("idle") && !v["idle"].IsArray())
+            {
+                err = "combatStart.idle must be an array of kept native spawn IDs";
+                return false;
+            }
+            for (Value const& e : v["idle"].arr)
+            {
+                std::uint64_t id = ExactSpawn(e);
+                if (!addSpawn(id))
+                {
+                    err = "combatStart.idle needs distinct kept native spawn IDs not in engaged";
+                    return false;
+                }
+                stage.idle.push_back(id);
+            }
+            if (v.Has("healerTankLos"))
+            {
+                if (!v["healerTankLos"].IsBool())
+                {
+                    err = "combatStart.healerTankLos must be a boolean";
+                    return false;
+                }
+                stage.healerTankLos = v["healerTankLos"].AsBool();
+            }
+            if (v.Has("approach") && !ReadApproach(v["approach"], stage, err))
+                return false;
+            sc.combatStart = std::move(stage);
             return true;
         }
 
@@ -338,6 +557,9 @@ namespace DcLabScenario
                 return false;
             }
         }
+
+        if (root.Has("combatStart") && !ReadCombatStart(root["combatStart"], out, *err))
+            return false;
 
         for (auto const& kv : root["settings"].obj)
         {

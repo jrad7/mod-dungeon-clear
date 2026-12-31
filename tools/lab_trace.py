@@ -27,6 +27,8 @@ from pathlib import Path
 
 PHASES = ["Idle", "Forming", "Advancing", "Returning", "Engage"]
 
+APPROACH_SPLINE_EVENTS = {"approachLaunch", "approachSample", "approachHandback", "approachInterrupted"}
+
 
 def die(msg):
     print(f"lab_trace: {msg}", file=sys.stderr)
@@ -158,8 +160,8 @@ def print_summary(tr):
           f"pullSetting={h.get('pullSetting')} releaseDelay={h.get('releaseDelayMs')}ms  goal={h.get('goal') or '-'}")
     if tr.settings:
         print("  settings: " + ", ".join(f"{s['key']}={s['v']}" for s in tr.settings))
-    print(f"  end {sec(tr.end.get('t', 0)).strip()} reason={tr.end.get('reason', '?')}  "
-          f"frames={len(tr.frames)} events={len(tr.events)} actions={len(tr.actions)}")
+    end = f"end {sec(tr.end['t']).strip()} reason={tr.end.get('reason', '?')}" if "t" in tr.end else "partial trace (no end)"
+    print(f"  {end}  frames={len(tr.frames)} events={len(tr.events)} actions={len(tr.actions)}")
     print("\nPARTY")
     for m in tr.members:
         flags = ("leader " if m.get("leader") else "") + ("HUMAN " if m.get("human") else "")
@@ -184,6 +186,265 @@ def print_summary(tr):
         if e["ev"] in ("phase", "verdict", "commit", "aggroConfirmed", "campReached", "safetyRelease",
                        "inject", "passive", "death", "engage"):
             print("  " + fmt_event(tr, e))
+    print_approach(tr)
+
+
+def payload_field(e, key):
+    prefix = key + "="
+    return next((part[len(prefix):] for part in e.get("s", "").split() if part.startswith(prefix)), None)
+
+
+def at(ms):
+    return f"{ms / 1000:.3f}s"
+
+
+def relative_to(observed, reference, label):
+    # Compare bounds on transitions, not just when the recorder noticed them.
+    if reference is None:
+        return f"relative to {label} unavailable"
+    lower, upper = observed
+    ref_lower, ref_upper = reference
+    if ref_lower is not None and upper < ref_lower:
+        return f"before {label}"
+    if lower is not None and lower > ref_upper:
+        return f"after {label}"
+    return f"order vs {label} ambiguous"
+
+
+def contact_detail(tr, mover, rows, join, window, initial_range):
+    # Preserve trace order within one millisecond. The hook, the last
+    # pre-engage sample and the next tick can all share a timestamp.
+    outside, inside, before, hook = None, None, None, None
+    radius = initial_range
+    source = "staged healer range"
+    for index, row in enumerate(rows, 1):
+        if row.get("s2") == "engage":
+            if join and row["t"] == join["t"] and hook is None:
+                hook = row
+            continue
+        if join:
+            if (row["t"], row["_order"]) >= (join["t"], join["_order"]):
+                continue
+        elif window and row["t"] >= window[1]:
+            # The first combat frame bounds the approach even if a later
+            # re-engagement is the only hook in the trace.
+            continue
+        before = row
+        if inside:
+            continue
+        measured = payload_field(row, "aggroRange") or payload_field(row, "radius")
+        if measured:
+            radius, source = measured, "measured for this mover"
+        if radius is None:
+            continue
+        try:
+            distance = float(payload_field(row, "dist"))
+            in_range = payload_field(row, "inRange")
+            inside_now = in_range == "true" if in_range is not None else distance < float(radius)
+            if inside_now:
+                inside = (row["t"], distance, index)
+            else:
+                outside = (row["t"], distance, index)
+        except (TypeError, ValueError):
+            continue
+    name = tr.name(mover)
+    if inside:
+        prior = f"last outside {outside[1]:.2f} yd at {at(outside[0])} (#{outside[2]}); " if outside else ""
+        print(f"      {name}: {prior}first sampled inside {radius} yd at {at(inside[0])} "
+              f"(#{inside[2]}, {inside[1]:.2f} yd; {source})")
+    if join and before:
+        print(f"      {name} last sample before engage at {at(before['t'])}: {before['s']}")
+    if hook:
+        print(f"      {name} hook at {at(hook['t'])}: {hook['s']}")
+
+
+def death_order(tr, mob, window, deaths, kills, samples):
+    name = tr.name(mob)
+    t = kills.get(mob, deaths.get(mob))
+    lower = t if mob in kills else max((ft for ft, u in samples[mob] if ft < t and u.get("alive")), default=None)
+    label = "death hook"
+    if mob not in kills:
+        interval = f"{name} death/absence in ({at(lower) if lower is not None else '?'}, {at(t)}]"
+        if lower is not None and window[1] < lower:
+            return interval + "; join before"
+        if window[0] is not None and window[0] > t:
+            return interval + "; join after"
+        return interval + "; order unknown"
+    if window[0] == window[1]:
+        delta = window[1] - t
+        if delta == 0:
+            return f"same millisecond as {name} {label}; order unknown"
+        return f"{delta:+d} ms vs {name} {label} ({'before' if delta < 0 else 'after'})"
+    return relative_to(window, (lower, t), name + " " + label)
+
+
+def join_context(tr, guid, join, idle, samples, combat):
+    pack = next((u.get("pack") for u in tr.units if u["g"] == guid), None)
+    if pack:
+        same, other = [], []
+        for unit in tr.units:
+            g = unit["g"]
+            if g == guid:
+                continue
+            for e in combat.get(g, []):
+                if e["ev"] == "engage" and e["t"] < join["t"]:
+                    group = same if unit.get("pack") == pack else other
+                    group.append(f"{tr.name(g)} -> {tr.name(e['b'])} at {at(e['t'])}")
+        print(f"      earlier engagements: same scenario group ({pack}): {', '.join(same) or 'none recorded'}; "
+              f"other groups: {', '.join(other) or 'none recorded'}")
+
+    # Arm samples the party before placement. Do not treat that frame as a
+    # movement or estimate a non-healer's aggro radius from healer geometry.
+    if not idle:
+        return
+    prior = next(((t, u) for t, u in reversed(samples) if idle["t"] < t < join["t"] and u.get("alive")), None)
+    if prior is None:
+        return
+    t, unit = prior
+    def position(u):
+        return tuple(u[k] for k in "xyz")
+    if not all(k in unit for k in "xyz"):
+        return
+    origin = tuple(payload_field(idle, k) for k in "xyz")
+    detail = []
+    if all(origin):
+        displacement = math.dist(position(unit), tuple(map(float, origin)))
+        detail.append(f"{displacement:.2f} yd from staged position")
+    frame = tr.frames[t]
+    nearest = min(((math.dist(position(unit), position(b)), b["g"]) for b in frame["b"]
+                   if b.get("alive") and all(k in b for k in "xyz")), default=None)
+    if nearest:
+        distance, bot = nearest
+        detail.append(f"nearest {tr.name(bot)} {distance:.2f} yd (range unknown from frame)")
+    if pack:
+        peers = {u["g"] for u in tr.units if u.get("pack") == pack and u["g"] != guid}
+        active = [tr.name(u["g"]) for u in frame["u"] if u["g"] in peers and u.get("cbt")]
+        if active:
+            detail.append("same group in combat: " + ", ".join(active))
+    if detail:
+        print(f"      pre-engage frame {at(t)}: " + "; ".join(detail))
+
+
+def print_approach(tr):
+    if not any(e["ev"] in ("combatStartSetup", "combatStartRelease", "combatStartError", "approachLaunch")
+               for e in tr.events):
+        return
+    idle, staged, combat, deaths, kills, contacts, legs = {}, {}, {}, {}, {}, {}, {}
+    party = {m["g"] for m in tr.members}
+    healer = None
+    print("\nSTAGED APPROACH")
+    for order, e in enumerate(tr.events):
+        ev, a, b = e["ev"], e.get("a"), e.get("b")
+        if ev in ("approachContact", "engage"):
+            e["_order"] = order
+        if ev == "approachLaunch":
+            legs[a, b] = (e, {})
+        elif ev in APPROACH_SPLINE_EVENTS and (a, b) in legs:
+            legs[a, b][1].setdefault(ev, []).append(e)
+        elif ev == "approachContact":
+            contacts.setdefault(b, {}).setdefault(a, []).append(e)
+        elif ev == "combatStartIdle":
+            idle[a] = e
+        elif ev == "combatStartEngaged":
+            staged[a] = e
+        elif ev == "combatStartParty" and b == "0x1":
+            healer = a
+        elif ev in ("engage", "combatOn"):
+            combat.setdefault(a, []).append(e)
+        elif ev == "death":
+            deaths.setdefault(a, e["t"])
+        elif ev == "creatureDeath":
+            kills.setdefault(a, e["t"])
+        elif ev == "combatStartError":
+            print("  setup failed: " + e["s"])
+        elif ev == "combatStartRelease" and e.get("s") == "native":
+            print("  AI control: no prescribed movement")
+    if not legs:
+        print("  no playback launch observed")
+    for g in staged:
+        if g in kills:
+            status = f"death hook at {at(kills[g])}"
+        elif g in deaths:
+            status = f"first seen dead/absent at {at(deaths[g])} (death edge, frame sampler; despawn counts)"
+        else:
+            status = "no death observed"
+        print(f"  {tr.name(g)}: {status}")
+
+    handbacks = {}
+    for (mover, spline), (launch, leg) in legs.items():
+        print("  " + fmt_event(tr, launch) + " [forced playback]")
+        observed = leg.get("approachSample")
+        if observed:
+            print("    last matching " + fmt_event(tr, observed[-1]).lstrip())
+        hand = leg.get("approachHandback", [])
+        interrupted = leg.get("approachInterrupted", [])
+        handbacks[mover] = None
+        if len(hand) > 1 or (hand and interrupted):
+            print("    handback ambiguous")
+        elif hand:
+            print("    " + fmt_event(tr, hand[0]).lstrip())
+            handbacks[mover] = (hand[0]["t"],) * 2
+        elif interrupted:
+            print("    " + fmt_event(tr, interrupted[-1]).lstrip() + " (no handback)")
+        else:
+            print("    handback missing")
+
+    samples = {g: [] for g in (*idle, *contacts, *staged)}
+    for t, frame in tr.frames.items():
+        for u in frame["u"]:
+            if u["g"] in samples:
+                samples[u["g"]].append((t, u))
+    for g in dict.fromkeys((*idle, *contacts)):
+        movers = contacts.get(g, {})
+        observations = [e for rows in movers.values() for e in rows]
+        detail, window = describe_join(tr, party, combat.get(g, []), samples[g], observations, idle.get(g))
+        if window:
+            for mover, hand in handbacks.items():
+                label = "handback" if len(handbacks) == 1 else f"{tr.name(mover)} handback"
+                detail += "; " + relative_to(window, hand, label)
+            for mob in staged:
+                if mob not in deaths and mob not in kills:
+                    continue
+                detail += "; " + death_order(tr, mob, window, deaths, kills, samples)
+        join = None
+        if window and window[0] == window[1]:
+            join = next(e for e in combat[g] if e["ev"] == "engage" and e["b"] in party)
+        if join:
+            detail += "; cause unknown"
+        print(f"    {tr.name(g)}: {detail}")
+        if join:
+            join_context(tr, g, join, idle.get(g), samples[g], combat)
+        for mover, rows in movers.items():
+            radius = payload_field(idle[g], "aggroRangeToHealer") if mover == healer and g in idle else None
+            contact_detail(tr, mover, rows, join, window, radius)
+
+
+def describe_join(tr, party, events, samples, contacts, idle):
+    # A frame or combatOn only observes state. The engage hook records an actual engagement.
+    engage = next((e for e in events if e["ev"] == "engage" and e["b"] in party), None)
+    sampled = [(t, u["vic"]) for t, u in samples if u.get("cbt") and u.get("vic") in party]
+    sampled.extend((e["t"], e["b"]) for e in events if e["ev"] == "combatOn" and e["b"] in party)
+    first_sample = min((t for t, _ in sampled), default=None)
+    if engage and (first_sample is None or engage["t"] <= first_sample):
+        t = engage["t"]
+        geometry = " " + engage["s"] if engage.get("s") else ""
+        return f"engaged on {tr.name(engage['b'])} at {at(t)} (engage event){geometry}", (t, t)
+    contact_combat = [(e["t"], payload_field(e, "combat")) for e in contacts]
+    idle_at_start = idle and payload_field(idle, "combat") == "false"
+    if first_sample is not None:
+        t = first_sample
+        victims = {victim for ft, victim in sampled if ft == t}
+        idle_times = [ft for ft, u in samples if ft < t and u.get("cbt") is False]
+        idle_times.extend(ft for ft, flag in contact_combat if ft < t and flag == "false")
+        if idle_at_start and idle["t"] < t:
+            idle_times.append(idle["t"])
+        target = tr.name(next(iter(victims))) if len(victims) == 1 else "ambiguous target"
+        return f"first sampled in combat on {target} at {at(t)} (join time not exact)", (max(idle_times, default=None), t)
+    if events or any(u.get("cbt") for _, u in samples) or any(flag == "true" for _, flag in contact_combat):
+        return "combat observed; party join or target unconfirmed", None
+    if idle_at_start or samples or any(flag == "false" for _, flag in contact_combat):
+        return "no party join observed", None
+    return "party join evidence unavailable", None
 
 
 def fmt_event(tr, e):
@@ -200,11 +461,21 @@ def fmt_event(tr, e):
         body = f"{a} -> {b} {v}"
     elif ev in ("combatOn", "engage"):
         body = f"{a} -> {b}"
-    elif ev == "death":
-        body = a
+    elif ev in ("death", "creatureDeath"):
+        body = a + (" (sampled)" if ev == "death" else " (hook)")
+    elif ev in APPROACH_SPLINE_EVENTS:
+        span = {"approachLaunch": " durationMs=", "approachSample": " elapsedMs="}.get(ev)
+        body = f"{a} spline={e.get('b', '?')}" + (f"{span}{v}" if span else "")
+        if s:
+            body += " " + s
+    elif ev == "approachContact":
+        body = f"{a} -> {b} spawn={v} {s} {s2}".rstrip()
+    elif ev == "approachPoint":
+        body = f"{a} point={v} {s}"
     else:
         body = " ".join(x for x in [a if a != "-" else "", b if b != "-" else "", s, s2] if x)
-    return f"{sec(e['t'])}  {ev:<14} {body}"
+    stamp = f"{at(e['t']):>8}" if ev.startswith("approach") else sec(e["t"])
+    return f"{stamp}  {ev:<14} {body}"
 
 
 def print_timeline(tr):

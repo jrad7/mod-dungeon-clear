@@ -113,6 +113,110 @@ TEST(DcLabScenario, RejectsBadFiles)
               std::string::npos);
 }
 
+TEST(DcLabScenario, ReadsExactCombatStartAndExplicitNoLos)
+{
+    Scenario const s = ParseOk(R"({
+        "geometry": {"map": 189}, "party": {"comp":"warrior,priest","start": [1,2,3]},
+        "actors": {"native": {"keep": [5,6]}},
+        "combatStart": {"party": [[11,12,13,1],[21,22,23,2]],
+                        "engaged": [{"spawn": 5, "pos": [31,32,33,3]}],
+                        "idle": [6], "healerTankLos": false}
+    })");
+    ASSERT_TRUE(s.combatStart);
+    auto const& stage = *s.combatStart;
+    ASSERT_EQ(stage.party.size(), 2u);
+    EXPECT_FLOAT_EQ(stage.party[1].x, 21.0f);
+    EXPECT_FLOAT_EQ(stage.party[1].z, 23.0f);
+    EXPECT_FLOAT_EQ(stage.party[1].o, 2.0f);
+    ASSERT_EQ(stage.engaged.size(), 1u);
+    EXPECT_EQ(stage.engaged[0].spawnId, 5u);
+    EXPECT_FLOAT_EQ(stage.engaged[0].pos.y, 32.0f);
+    EXPECT_EQ(stage.idle, std::vector<std::uint64_t>{6});
+    EXPECT_EQ(stage.healerTankLos, false);
+}
+
+TEST(DcLabScenario, ReplaysOnlySelectedSlotWithIndependentHealthManaAndThreat)
+{
+    Scenario const s = ParseOk(R"({
+        "geometry": {"map": 209}, "party": {"comp":"warrior,priest","start": [1,2,3]},
+        "actors": {"native": {"keep": [5,6]}},
+        "combatStart": {"party": [[11,12,13,1],[21,22,23,2]], "healthPct":[71.5,100], "manaPct":[100,0],
+                        "engaged": [{"spawn": 5, "pos": [31,32,33,3], "healthPct":8, "threat":[50,70]}],
+                        "idle":[6], "approach":[{"slot":1,"durationMs":2000,"path":[[24,26,23],[24,26,24]]}]}
+    })");
+    ASSERT_TRUE(s.combatStart);
+    auto const& stage = *s.combatStart;
+    EXPECT_FLOAT_EQ(stage.healthPct.at(0), 71.5f);
+    EXPECT_EQ(stage.manaPct.at(1), 0);
+    EXPECT_EQ(stage.engaged.at(0).healthPct, 8);
+    EXPECT_EQ(stage.engaged.at(0).victim, 1u);
+    EXPECT_EQ(stage.engaged.at(0).threat.at(0), 50);
+    ASSERT_EQ(stage.approach.size(), 1u);
+    EXPECT_EQ(stage.approach[0].slot, 1u);
+    EXPECT_FLOAT_EQ(stage.approach[0].speed, 3.0f);
+}
+
+TEST(DcLabScenario, RejectsUnknownInstructionsInsteadOfForcingMovement)
+{
+    std::string const prefix = R"({"geometry":{"map":189},"party":{"comp":"warrior,priest","start":[1,2,3]},
+        "actors":{"native":{"keep":[5]}},"combatStart":{"party":[[1,2,3,0],[2,3,4,0]],
+        "engaged":[{"spawn":5,"pos":[4,5,6,0]}],"approach":[{"slot":1,"durationMs":500,"path":[[4,5,6]],)";
+    for (auto fields : {R"("mode":"reach","target":5)", R"("target":5)", R"("speed":3)"})
+        EXPECT_NE(ParseErr((prefix + fields + "}]}}").c_str()).find("approach"), std::string::npos) << fields;
+}
+
+TEST(DcLabScenario, RejectsPositionsThatDoNotMatchTheRoster)
+{
+    std::string const prefix = R"({"geometry":{"map":209},"party":{"start":[1,2,3])";
+    for (auto roster : {"", R"(,"comp":"random")", R"(,"comp":"warrior,priest,mage")"})
+        EXPECT_NE(ParseErr((prefix + roster + R"(},"actors":{"native":{"keep":[5]}},
+            "combatStart":{"party":[[1,2,3,0],[2,3,4,0]],"engaged":[],"idle":[5]}})").c_str())
+                      .find("combatStart.party"), std::string::npos);
+}
+
+TEST(DcLabScenario, PreContactStartDoesNotInventThreatOrMovement)
+{
+    Scenario const s = ParseOk(R"({
+        "geometry": {"map": 209}, "party": {"comp":"warrior,priest","start": [1,2,3]},
+        "actors": {"native": {"keep": [5]}},
+        "combatStart": {"party": [[11,12,13,1],[21,22,23,2]], "engaged":[], "idle":[5]}
+    })");
+    ASSERT_TRUE(s.combatStart);
+    EXPECT_TRUE(s.combatStart->engaged.empty());
+    EXPECT_TRUE(s.combatStart->approach.empty());
+}
+
+TEST(DcLabScenario, RejectsAmbiguousOrUnplayableSnapshots)
+{
+    std::string const prefix = R"({"geometry":{"map":209},"party":{"comp":"warrior,priest","start":[1,2,3]},
+        "actors":{"native":{"keep":[5,6]}},"combatStart":{"party":[[1,2,3,0],[2,3,4,0]],"idle":[6],)";
+    for (auto fields : {R"("healthPct":[0,90])", R"("healthPct":[70])", R"("manaPct":[0,101])",
+                        R"("manaPct":[-1,99])", R"("approach":[])",
+                        R"("approach":[{"slot":2,"durationMs":1000,"path":[[3,4,5]]}])",
+                        R"("approach":[{"slot":0,"durationMs":0,"path":[[3,4,5]]}])",
+                        R"("approach":[{"slot":0,"durationMs":1000,"path":[[1,2,3]]}])",
+                        R"("approach":[{"slot":0,"durationMs":50,"path":[[3,4,5]]}])",
+                        R"("approach":[{"slot":0,"durationMs":200,"path":[[2,3,4]]},
+                                       {"slot":0,"durationMs":500,"path":[[4,5,6]]}])"})
+        EXPECT_NE(ParseErr((prefix + fields + R"(,"engaged":[]}})").c_str()).find("combatStart"), std::string::npos);
+    for (auto spawn : {"5.25", "-5", "4294967301", "\"5\""})
+        EXPECT_NE(ParseErr((prefix + R"("engaged":[{"spawn":)" + spawn + R"(,"pos":[4,5,6,0]}]}})").c_str())
+                      .find("engaged"), std::string::npos);
+    for (auto threat : {"[0,0]", "[50,50]", "[70,-1]", "[100]", "[10,false]"})
+        EXPECT_NE(ParseErr((prefix + R"("engaged":[{"spawn":5,"pos":[4,5,6,0],"threat":)" +
+                            threat + "}]}}").c_str()).find("threat"), std::string::npos);
+}
+
+TEST(DcLabScenario, RejectsCombatStartWithIdleAlsoEngaged)
+{
+    EXPECT_NE(ParseErr(R"({
+        "geometry": {"map": 189}, "party": {"comp":"warrior,priest","start": [1,2,3]},
+        "actors": {"native": {"keep": [5]}},
+        "combatStart": {"party": [[11,12,13,1],[21,22,23,2]],
+                        "engaged": [{"spawn": 5, "pos": [31,32,33,3]}], "idle": [5]}
+    })").find("not in engaged"), std::string::npos);
+}
+
 TEST(DcLabScenario, CompTokens)
 {
     std::vector<DcTestComp::Slot> c;

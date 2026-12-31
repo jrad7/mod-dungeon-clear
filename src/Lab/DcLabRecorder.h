@@ -41,9 +41,7 @@ class Unit;
 //     deletes every listener it holds when the engine dies, so on Disarm a
 //     listener is removed and deleted by us ONLY when its PlayerbotAI and
 //     Engine are provably the ones it was attached to; otherwise the engine
-//     already deleted it. Listeners carry nothing but a guid and an engine
-//     index, so one outliving the recorder (it cannot — see Disarm) would only
-//     miss the hub lookup.
+//     already deleted it. Listeners route by GUID; none retain the recorder.
 class DcLabRecorder
 {
 public:
@@ -66,6 +64,18 @@ public:
     // after registration (a new GUID) must keep its scenario pack, or the goal
     // and O7 lose it (lb-20261003-155828-1: 8 of 24 runs).
     void SetPackResolver(std::function<std::string(Creature*)> f) { _packOf = std::move(f); }
+
+    // Only selected movers veto actions, from arm to handback. Bystanders
+    // are observed in both recorded and native starts.
+    void HoldForReplay(std::uint64_t guid) { _replaying.insert(guid); }
+    void TrackCombatStart(std::vector<std::uint64_t> const& bystanders)
+    {
+        _combatStart = true;
+        _approachBystanders.insert(bystanders.begin(), bystanders.end());
+    }
+    bool HasCombatStart() const { return _combatStart; }
+    void ReleaseReplay(std::uint64_t guid);
+    void ObserveApproachContact(Unit const& mover, Creature const& bystander, char const* source);
 
     // --- lifetime ------------------------------------------------------------
     void Arm();     // register with the hub, attach listeners, map pull contexts
@@ -101,7 +111,8 @@ public:
     // --- hub callbacks (any thread) -------------------------------------------
     void OnDamage(std::uint64_t attacker, std::uint64_t victim, std::uint32_t amount);
     void OnHeal(std::uint64_t healer, std::uint32_t amount);
-    void OnEngage(std::uint64_t creature, std::uint64_t victim);
+    void OnEngage(Creature const& creature, Unit const& victim, std::uint64_t attributedVictim);
+    bool VetoReplayAction(std::uint64_t guid, std::string const& action);
     void OnPhase(std::uint64_t leader, std::uint32_t from, std::uint32_t to, std::uint32_t nowMs);
     void OnVerdict(std::uint64_t leader, char const* verdict, std::uint32_t predicted, std::uint32_t ceiling);
     void OnPassive(std::uint64_t guid, bool on);
@@ -135,6 +146,9 @@ private:
 
     std::uint64_t _leader = 0;
     std::set<std::uint64_t> _party;
+    std::set<std::uint64_t> _replaying;
+    bool _combatStart = false;
+    std::set<std::uint64_t> _approachBystanders;  // immutable after Arm
     std::set<std::uint64_t> _units;
     std::unordered_map<std::uint64_t, std::uint64_t> _dmgDone;
     std::unordered_map<std::uint64_t, std::uint64_t> _healDone;
@@ -169,6 +183,7 @@ namespace DcLabHub
     void Damage(Unit* attacker, Unit* victim, std::uint32_t amount);
     void Heal(Unit* healer, Unit* target, std::uint32_t amount);
     void Engage(Unit* unit, Unit* victim);
+    void CreatureDeath(Unit const& unit, Unit const* killer);
     void Action(std::uint64_t guid, std::uint8_t engine, std::string const& action, float relevance,
                 bool executed, std::string const& source);
 

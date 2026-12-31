@@ -279,6 +279,33 @@ TEST(DcLabOracles, O2FailsInsideReleaseDelayPassesAfter)
     EXPECT_EQ(Oracle(ok.tr, "O2").verdict, Verdict::Pass);
 }
 
+TEST(DcLabOracles, O2SkipsOnlyMobsWithAnEstablishedTankLead)
+{
+    Builder b;
+    b.Frames(2000, [](Frame& f)
+    {
+        B(f, T).inCombat = true;
+        B(f, D1).victim = M1;
+    });
+    // The leader already has threat on M1, but not on the other staged mob.
+    b.Ev(0, Ev::CombatStartLead, T, M1, 1500)
+     .Ev(0, "combatStartEngaged", M2, 12)
+     .Ev(100, Ev::FirstDmg, D1, M1, 300)
+     .Ev(500, Ev::FirstDmg, T, M1, 100);
+    OracleConfig c;
+    c.o2CountAttackStart = true;
+    EXPECT_EQ(Oracle(b.tr, "O2", c).verdict, Verdict::Pass);
+
+    b.Ev(600, Ev::FirstDmg, H, M2, 100);
+    OracleResult const early = Oracle(b.tr, "O2", c);
+    EXPECT_EQ(early.verdict, Verdict::Fail);
+    EXPECT_EQ(early.unit, H);
+
+    // A later pull of an unstaged enemy still has its own opening window.
+    b.Ev(700, Ev::FirstDmg, D2, X1, 100);
+    EXPECT_EQ(Oracle(b.tr, "O2", c).count, 2u);
+}
+
 TEST(DcLabOracles, O2ExemptsSafetyReleaseAndSelfDefense)
 {
     Builder rel;

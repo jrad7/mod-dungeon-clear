@@ -5,6 +5,7 @@
 
 #include "Lab/DcLabJob.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -13,12 +14,15 @@
 #include <random>
 
 #include "Creature.h"
+#include "CreatureAI.h"
 #include "GridDefines.h"
 #include "TypeContainerVisitor.h"
 #include "GameObject.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
@@ -311,6 +315,7 @@ bool DcLabJob::BeginRun()
     if (!_run)
         return false;
     _prepared = false;
+    _nextApproachSampleMs = 0;
     _masterless.clear();  // a setReact injection belongs to the run that made it
     LOG_INFO("playerbots.dungeonclear", "LAB {} start {}{} seed={} (party {})", _run->runId, _run->scenario.id,
              _run->sweepPoint.empty() ? "" : " @" + _run->sweepPoint, _run->seed, _hostRunId);
@@ -908,10 +913,321 @@ void DcLabJob::TickStarting()
         if (Creature* target = firstAliveTarget())
             ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get().decisionTarget = target->GetGUID();
 
+    if (sc.combatStart)
+    {
+        _recorder->TrackCombatStart(sc.combatStart->idle);
+        if (sc.combatStart->party.size() == _members.size())
+            for (auto const& leg : sc.combatStart->approach)
+                _recorder->HoldForReplay(_members[leg.slot].GetRawValue());
+    }
     _recorder->Arm();
+    if (sc.combatStart)
+        if (std::string why = ApplyCombatStart(tank); !why.empty())
+        {
+            _recorder->AddEvent("combatStartError", tank->GetGUID().GetRawValue(), 0, 0, why);
+            return Abandon("combatStart: " + why);
+        }
     _injector = std::make_unique<DcLabInjector>(*this);
     _runStartMs = getMSTime();
     Enter(Stage::Running);
+}
+
+std::string DcLabJob::ApplyCombatStart(Player* tank)
+{
+    auto const& stage = *_run->scenario.combatStart;
+    Map* map = tank->GetMap();
+    if (stage.party.size() != _members.size())
+        return "party size does not match exact positions";
+
+    std::vector<Player*> party;
+    party.reserve(_members.size());
+    for (std::size_t i = 0; i < _members.size(); ++i)
+    {
+        Player* p = Member(i);
+        if (!p || !p->IsInWorld() || !p->IsAlive() || p->IsBeingTeleported() || p->GetMap() != map ||
+            p->IsInCombat() || p->GetTransport() || p->GetVehicle())
+            return "slot " + std::to_string(i) + " not ready";
+        auto const& pos = stage.party[i];
+        if (!Acore::IsValidMapCoord(pos.x, pos.y, pos.z, pos.o))
+            return "invalid exact coordinates for slot " + std::to_string(i);
+        party.push_back(p);
+    }
+
+    for (auto const& leg : stage.approach)
+    {
+        if (!GET_PLAYERBOT_AI(party[leg.slot]) || party[leg.slot]->IsImmobilizedState())
+            return "approach requires a mobile ground bot at slot " + std::to_string(leg.slot);
+        for (auto const& point : leg.path)
+            if (!Acore::IsValidMapCoord(point.x, point.y, point.z))
+                return "invalid approach coordinates at slot " + std::to_string(leg.slot);
+    }
+
+    auto& store = map->GetCreatureBySpawnIdStore();
+    auto ready = [&](uint64 id) -> Creature*
+    {
+        auto [it, end] = store.equal_range(id);
+        for (; it != end; ++it)
+            if (Creature* c = it->second; c && c->IsInWorld() && c->IsAlive() &&
+                !c->IsInCombat() && !c->IsInEvadeMode() && !c->GetVictim() && c->InSamePhase(tank))
+                return c;
+        return nullptr;
+    };
+    std::vector<Creature*> engaged, idle;
+    engaged.reserve(stage.engaged.size());
+    idle.reserve(stage.idle.size());
+    for (auto const& actor : stage.engaged)
+    {
+        Creature* c = ready(actor.spawnId);
+        if (!c || !c->IsAIEnabled)
+            return "engaged spawn " + std::to_string(actor.spawnId) + " not ready";
+        auto const& pos = actor.pos;
+        if (!Acore::IsValidMapCoord(pos.x, pos.y, pos.z, pos.o))
+            return "invalid coordinates for engaged spawn " + std::to_string(actor.spawnId);
+        engaged.push_back(c);
+    }
+    for (uint64 id : stage.idle)
+    {
+        Creature* c = ready(id);
+        if (!c || c->GetExactDist(&c->GetHomePosition()) > 0.25f)
+            return "idle spawn " + std::to_string(id) + " not at home";
+        idle.push_back(c);
+    }
+
+    // Percentages let the same snapshot work across provisioned kits.
+    auto scaled = [](uint32 max, float pct)
+    {
+        return static_cast<uint32>(std::lround(max * static_cast<double>(pct) / 100.0));
+    };
+    auto health = [&](Unit* u, float pct) { return std::max(1u, scaled(u->GetMaxHealth(), pct)); };
+    _recorder->AddEvent("combatStartSetup", tank->GetGUID().GetRawValue());
+    for (std::size_t i = 0; i < party.size(); ++i)
+    {
+        Player* p = party[i];
+        auto const& pos = stage.party[i];
+        p->InterruptNonMeleeSpells(false);
+        p->GetMotionMaster()->Clear();
+        p->StopMoving();
+        if (!p->UpdatePosition(pos.x, pos.y, pos.z, pos.o, true))
+            return "cannot place slot " + std::to_string(i);
+        p->SetHealth(health(p, stage.healthPct[i]));
+        if (p->GetMaxPower(POWER_MANA))
+            p->SetPower(POWER_MANA, scaled(p->GetMaxPower(POWER_MANA), stage.manaPct[i]));
+    }
+    for (std::size_t i = 0; i < engaged.size(); ++i)
+    {
+        auto const& pos = stage.engaged[i].pos;
+        Creature* c = engaged[i];
+        c->NearTeleportTo(pos.x, pos.y, pos.z, pos.o);
+        if (c->GetExactDist(pos.x, pos.y, pos.z) > 0.001f)
+            return "cannot place engaged spawn " + std::to_string(c->GetSpawnId());
+        c->SetHealth(health(c, stage.engaged[i].healthPct));
+    }
+    for (std::size_t i = 0; i < engaged.size(); ++i)
+    {
+        Creature* c = engaged[i];
+        auto const& actor = stage.engaged[i];
+        // Establish the intended victim first, before melee threat hysteresis applies.
+        Player* victim = party[actor.victim];
+        c->GetThreatMgr().AddThreat(victim, actor.threat[actor.victim], nullptr, true, true);
+        if (c->GetVictim() != victim)
+            c->AI()->AttackStart(victim);
+        for (std::size_t k = 0; k < party.size(); ++k)
+        {
+            if (k != actor.victim && actor.threat[k] > 0)
+                c->GetThreatMgr().AddThreat(party[k], actor.threat[k], nullptr, true, true);
+            party[k]->SetInCombatWith(c);
+        }
+    }
+
+    auto snapshot = [&](char const* event, Unit* u, uint64 id, std::string const& extra = "")
+    {
+        _recorder->AddEvent(event, u->GetGUID().GetRawValue(), id, u->GetHealth(), Acore::StringFormat(
+            "x={:.4f} y={:.4f} z={:.5f} o={:.5f} maxHp={} level={} combat={} {}",
+            u->GetPositionX(), u->GetPositionY(), u->GetPositionZ(), u->GetOrientation(),
+            u->GetMaxHealth(), uint32(u->GetLevel()), u->IsInCombat(), extra),
+            u->GetVictim() ? u->GetVictim()->GetGUID().ToString() : "");
+    };
+    for (std::size_t i = 0; i < party.size(); ++i)
+        snapshot("combatStartParty", party[i], i, Acore::StringFormat("mana={} maxMana={}",
+            party[i]->GetPower(POWER_MANA), party[i]->GetMaxPower(POWER_MANA)));
+    for (Creature* c : engaged)
+        snapshot("combatStartEngaged", c, c->GetSpawnId());
+    for (Creature* c : idle)
+        snapshot("combatStartIdle", c, c->GetSpawnId(),
+                 Acore::StringFormat("homeDist={}", c->GetExactDist(&c->GetHomePosition())));
+
+    // This optional fixture assertion refers only to the two declared slots.
+    if (stage.healerTankLos && party[1]->IsWithinLOSInMap(tank) != *stage.healerTankLos)
+        return "slot 1 to slot 0 LOS did not match";
+    if (std::any_of(idle.begin(), idle.end(), [](Creature* c) { return c->IsInCombat() || c->GetVictim(); }))
+        return "idle spawn joined before release";
+    for (std::size_t i = 0; i < engaged.size(); ++i)
+    {
+        auto const& actor = stage.engaged[i];
+        Creature* c = engaged[i];
+        if (c->GetVictim() != party[actor.victim] || c->GetHealth() != health(c, actor.healthPct))
+            return "engaged victim or health mismatch for " + std::to_string(actor.spawnId);
+        for (std::size_t k = 0; k < party.size(); ++k)
+        {
+            float const actual = c->GetThreatMgr().GetThreat(party[k], true);
+            _recorder->AddEvent("combatStartThreat", c->GetGUID().GetRawValue(), party[k]->GetGUID().GetRawValue(),
+                k, Acore::StringFormat("threat={} victim={}", actual, c->GetVictim() == party[k]));
+            if (actual != actor.threat[k])
+                return "threat mismatch for " + std::to_string(actor.spawnId) + " slot " + std::to_string(k);
+        }
+    }
+    for (std::size_t i = 0; i < party.size(); ++i)
+    {
+        Player* p = party[i];
+        if (p->IsInCombat() != !engaged.empty() || p->GetHealth() != health(p, stage.healthPct[i]) ||
+            p->GetPower(POWER_MANA) != scaled(p->GetMaxPower(POWER_MANA), stage.manaPct[i]) ||
+            !std::all_of(engaged.begin(), engaged.end(), [p](Creature* c) { return p->IsInCombatWith(c); }))
+            return "party state mismatch at slot " + std::to_string(i);
+    }
+
+    // Entering combat during setup resets both leader clocks. A tank with
+    // verified threat has already earned the lead, even if another slot is
+    // the victim. Keep the real first damage events for timing comparisons.
+    uint32 const delay = _recorder->View().header.releaseDelayMs;
+    bool established = false;
+    for (std::size_t i = 0; i < engaged.size(); ++i)
+        if (stage.engaged[i].threat[0] > 0)
+        {
+            established = true;
+            _recorder->AddEvent(DcLab::Ev::CombatStartLead, tank->GetGUID().GetRawValue(),
+                                engaged[i]->GetGUID().GetRawValue(), delay);
+        }
+    if (established)
+    {
+        uint32 const now = getMSTime();
+        uint32 const since = now > delay ? now - delay : 1u;  // 0 means unset
+        DcRunState& run = DcRun::Of(GET_PLAYERBOT_AI(tank));
+        run.leaderCombatSinceMs = since;
+        run.leaderFirstHitMs = since;
+    }
+
+    _moves.reserve(stage.approach.size());
+    for (std::size_t i = 0; i < stage.approach.size(); ++i)
+    {
+        auto const& leg = stage.approach[i];
+        Player* p = party[leg.slot];
+        Movement::MoveSplineInit move(p);
+        auto& path = move.Path();
+        path.reserve(leg.path.size() + 1);
+        path.emplace_back(p->GetPositionX(), p->GetPositionY(), p->GetPositionZ());
+        for (auto const& point : leg.path)
+            path.emplace_back(point.x, point.y, point.z);
+        auto const mover = p->GetGUID().GetRawValue();
+        for (std::size_t k = 0; k < path.size(); ++k)
+            _recorder->AddEvent("approachPoint", mover, 0, k,
+                Acore::StringFormat("x={} y={} z={}", path[k].x, path[k].y, path[k].z));
+        move.SetVelocity(leg.speed);
+        int32 const duration = move.Launch();
+        if (duration <= 0 || p->movespline->Finalized())
+            return "approach did not launch at slot " + std::to_string(leg.slot);
+        _moves.push_back({i, p->GetGUID(), p->movespline->GetId()});
+        _recorder->AddEvent("approachLaunch", p->GetGUID().GetRawValue(), p->movespline->GetId(), duration,
+            Acore::StringFormat("slot={} requestedMs={} points={} requestedSpeed={} speed={}",
+                leg.slot, leg.durationMs, leg.path.size(), leg.speed, p->movespline->Velocity()));
+        // Launch can replace the first point with the live movement origin.
+        auto const& actual = p->movespline->_Spline();
+        if (static_cast<std::size_t>(actual.last() - actual.first()) != leg.path.size() ||
+            std::abs(p->movespline->Velocity() - leg.speed) > 0.001f)
+            return "approach speed or point count changed";
+        for (std::size_t k = 0; k <= leg.path.size(); ++k)
+        {
+            auto const& want = k ? leg.path[k - 1] : stage.party[leg.slot];
+            auto const& got = actual.getPoint(actual.first() + k);
+            if ((got - G3D::Vector3(want.x, want.y, want.z)).length() > 0.001f)
+                return Acore::StringFormat("approach point {} changed to {} {} {}", k, got.x, got.y, got.z);
+        }
+        for (Creature const* c : idle)
+            _recorder->ObserveApproachContact(*p, *c, "launch");
+        if (std::abs(duration - static_cast<int32>(leg.durationMs)) > static_cast<int32>(leg.path.size() + 1))
+            return "approach duration mismatch at slot " + std::to_string(leg.slot);
+    }
+    if (_moves.empty())
+        for (Player* p : party)
+            for (Creature const* c : idle)
+                _recorder->ObserveApproachContact(*p, *c, "nativeStart");
+    _recorder->AddEvent("combatStartRelease", tank->GetGUID().GetRawValue(), 0, tank->GetHealth(),
+                        stage.approach.empty() ? "native" : "replay");
+    return {};
+}
+
+std::string DcLabJob::TickApproach()
+{
+    auto const& stage = *_run->scenario.combatStart;
+    for (auto it = _moves.begin(); it != _moves.end();)
+    {
+        auto const& leg = stage.approach[it->index];
+        Player* p = Member(leg.slot);
+        if (!p || p->GetGUID() != it->mover || !p->IsInWorld() || p->GetMapId() != _mapId ||
+            p->GetInstanceId() != _instanceId || p->IsBeingTeleported() || !p->IsAlive() || !GET_PLAYERBOT_AI(p))
+            return "mover lost at slot " + std::to_string(leg.slot);
+        auto const& spline = *p->movespline;
+        auto const& end = leg.path.back();
+        float const gap = p->GetExactDist(end.x, end.y, end.z);
+        _recorder->AddEvent("approachSample", it->mover.GetRawValue(), spline.GetId(), spline.timePassed(),
+            Acore::StringFormat("x={} y={} z={} gap={} finalized={}", p->GetPositionX(), p->GetPositionY(),
+                                p->GetPositionZ(), gap, spline.Finalized()));
+        SampleApproachContacts(*p, "replaySample");
+        if (spline.GetId() != it->spline || _stageMs > leg.durationMs + 2000 ||
+            p->GetTransport() || p->GetVehicle() || p->IsImmobilizedState())
+            return "spline replaced, timed out or blocked at slot " + std::to_string(leg.slot);
+        if (!spline.Finalized())
+        {
+            ++it;
+            continue;
+        }
+        if (gap > 0.25f || spline.timePassed() < spline.Duration())
+            return "spline stopped before recorded end at slot " + std::to_string(leg.slot);
+        _recorder->AddEvent("approachHandback", it->mover.GetRawValue(), it->spline, spline.timePassed());
+        _recorder->ReleaseReplay(it->mover.GetRawValue());
+        it = _moves.erase(it);
+    }
+    return {};
+}
+
+void DcLabJob::StopApproach()
+{
+    for (auto const& move : _moves)
+    {
+        if (Player* p = ObjectAccessor::FindPlayer(move.mover))
+            if (p->IsInWorld() && p->GetMapId() == _mapId && p->GetInstanceId() == _instanceId &&
+                !p->IsBeingTeleported() && p->movespline->GetId() == move.spline && !p->movespline->Finalized())
+                p->StopMoving();
+        _recorder->AddEvent("approachInterrupted", move.mover.GetRawValue(), move.spline);
+        _recorder->ReleaseReplay(move.mover.GetRawValue());
+    }
+    _moves.clear();
+}
+
+void DcLabJob::SampleNativeApproach()
+{
+    auto const& stage = _run->scenario.combatStart;
+    if (!stage || !_moves.empty() || stage->idle.empty() || _stageMs > 10000 || _stageMs < _nextApproachSampleMs)
+        return;
+    _nextApproachSampleMs = _stageMs + DcLab::kFrameMs;
+    for (std::size_t i = 0; i < _members.size(); ++i)
+    {
+        Player const* p = Member(i);
+        if (p && p->IsInWorld() && p->GetMapId() == _mapId && p->GetInstanceId() == _instanceId &&
+            p->IsAlive() && !p->IsBeingTeleported())
+            SampleApproachContacts(*p, "nativeSample");
+    }
+}
+
+void DcLabJob::SampleApproachContacts(Player const& mover, char const* source)
+{
+    auto const& spawns = mover.GetMap()->GetCreatureBySpawnIdStore();
+    for (auto id : _run->scenario.combatStart->idle)
+    {
+        auto [first, last] = spawns.equal_range(id);
+        for (; first != last; ++first)
+            if (Creature const* c = first->second; c && c->IsAlive())
+                _recorder->ObserveApproachContact(mover, *c, source);
+    }
 }
 
 // ------------------------------------------------------------------ running
@@ -954,6 +1270,10 @@ bool DcLabJob::PartyWiped() const
 void DcLabJob::TickRunning(uint32 diff)
 {
     _recorder->Tick(diff);
+    if (!_moves.empty())
+        if (std::string why = TickApproach(); !why.empty())
+            return Abandon("approach interrupted: " + why);
+    SampleNativeApproach();
     std::vector<std::pair<uint32, std::string>> const events = _recorder->DrainPullEvents();
     if (_injector)
         _injector->Tick(events);
@@ -995,6 +1315,8 @@ void DcLabJob::TickRunning(uint32 diff)
 
 void DcLabJob::Score(std::string const& end)
 {
+    if (!_moves.empty())
+        return Abandon("approach interrupted: " + end);
     Enter(Stage::Scoring);
     DcLabScenario::Scenario const& sc = _run->scenario;
     _recorder->End(end);
@@ -1088,12 +1410,16 @@ void DcLabJob::Score(std::string const& end)
 
 void DcLabJob::Abandon(std::string const& why)
 {
+    StopApproach();
     LOG_WARN("playerbots.dungeonclear", "LAB {} abandoned ({}): {}", _run ? _run->runId : "-",
              _run ? _run->scenario.id : "-", why);
     _injector.reset();
+    std::string traceFile;
     if (_recorder)
     {
         _recorder->End("error:" + why);
+        if (_run && _run->scenario.combatStart)
+            traceFile = _recorder->WriteFile(DcLabPaths::TraceDir());
         _recorder.reset();
     }
     if (_run)
@@ -1105,6 +1431,7 @@ void DcLabJob::Abandon(std::string const& why)
         res.sweepPoint = _run->sweepPoint;
         res.verdict = "error";
         res.end = "error:" + why;
+        res.traceFile = std::move(traceFile);
         DcLabJson::Value rec = Obj();
         rec.obj["schema"] = Num(1);
         rec.obj["runId"] = Str(res.runId);
@@ -1116,6 +1443,8 @@ void DcLabJob::Abandon(std::string const& why)
         rec.obj["endedAt"] = Num(static_cast<double>(NowUnixMs()));
         rec.obj["end"] = Str(res.end);
         rec.obj["verdict"] = Str("error");
+        if (!res.traceFile.empty())
+            rec.obj["trace"] = Str(res.traceFile);
         DcLabManager::Instance().Report(*_run, res, DcLabJson::Dump(rec));
         ++_runsDone;
         _lastVerdict = "error";
@@ -1130,6 +1459,7 @@ void DcLabJob::Abandon(std::string const& why)
 
 void DcLabJob::OnTeardown(DcTestRunJob::LabParty const& /*party*/, std::string const& reason)
 {
+    StopApproach();
     _finished = true;
     _injector.reset();
     // The AI goes back before the host logs the party out, so the logout
@@ -1144,9 +1474,12 @@ void DcLabJob::OnTeardown(DcTestRunJob::LabParty const& /*party*/, std::string c
             if (GameObject* go = tank->GetMap()->GetGameObject(g))
                 go->DespawnOrUnsummon();
     _goSummons.clear();
+    std::string traceFile;
     if (_recorder)
     {
         _recorder->End("aborted:" + reason);
+        if (_run && _run->scenario.combatStart && (_run->attempts >= 1 || reason == "aborted"))
+            traceFile = _recorder->WriteFile(DcLabPaths::TraceDir());
         _recorder.reset();
     }
     // A run the party died under goes back once; a party that never reached
@@ -1170,6 +1503,8 @@ void DcLabJob::OnTeardown(DcTestRunJob::LabParty const& /*party*/, std::string c
                 res.sweepPoint = run.sweepPoint;
                 res.verdict = "error";
                 res.end = "error:party " + reason;
+                if (r == &_run)
+                    res.traceFile = std::move(traceFile);
                 DcLabJson::Value rec = Obj();
                 rec.obj["schema"] = Num(1);
                 rec.obj["runId"] = Str(res.runId);
@@ -1178,6 +1513,8 @@ void DcLabJob::OnTeardown(DcTestRunJob::LabParty const& /*party*/, std::string c
                 rec.obj["end"] = Str(res.end);
                 rec.obj["verdict"] = Str("error");
                 rec.obj["host"] = Str(_hostRunId);
+                if (!res.traceFile.empty())
+                    rec.obj["trace"] = Str(res.traceFile);
                 DcLabManager::Instance().Report(run, res, DcLabJson::Dump(rec));
             }
         }

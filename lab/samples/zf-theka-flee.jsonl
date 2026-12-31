@@ -1,0 +1,91 @@
+{"k":"hdr","schema":1,"runId":"excerpt-flee","scenario":"calibration/outside-adds/zf-theka-flee","map":209,"seed":73184,"pullSetting":2,"releaseDelayMs":1500,"goal":"bend"}
+{"k":"member","g":"0x10","name":"Warrior","cls":"warrior","role":"tank","leader":true}
+{"k":"member","g":"0x11","name":"Priest","cls":"priest","role":"heal","leader":false}
+{"k":"member","g":"0x12","name":"Mage","cls":"mage","role":"dps","leader":false}
+{"k":"member","g":"0x13","name":"Rogue","cls":"rogue","role":"dps","leader":false}
+{"k":"member","g":"0x14","name":"Shaman","cls":"shaman","role":"dps","leader":false}
+{"k":"unit","g":"0x15","entry":5648,"spawnId":42627,"name":"Sandfury Shadowcaster","pack":"target"}
+{"k":"unit","g":"0x16","entry":5650,"spawnId":43704,"name":"Sandfury Witch Doctor","pack":"witch-doctor"}
+{"k":"fu","t":0,"g":"0x15","x":1606.3,"y":857.721,"z":11.6019,"hp":100,"alive":true,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fu","t":0,"g":"0x16","x":1633.3,"y":868.305,"z":10.4543,"hp":100,"alive":true,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fb","t":0,"g":"0x10","x":1576.59,"y":860.158,"z":8.89221,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":0,"g":"0x11","x":1570.68,"y":861.686,"z":8.99222,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":0,"g":"0x14","x":1572.78,"y":859.251,"z":8.89221,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":0,"g":"0x13","x":1572.36,"y":861.449,"z":8.89221,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":0,"g":"0x12","x":1570.55,"y":857.882,"z":8.99222,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"ev","t":0,"ev":"combatStartSetup","a":"0x10","b":"0x0","v":0,"s":""}
+{"k":"ev","t":0,"ev":"engage","a":"0x15","b":"0x10","v":0,"s":""}
+{"k":"ev","t":0,"ev":"combatStartParty","a":"0x10","b":"0x0","v":3177,"s":"x=1607.0100 y=857.0500 z=12.04000 o=0.98100 maxHp=3399 level=45 combat=true mana=0 maxMana=0"}
+{"k":"ev","t":0,"ev":"combatStartParty","a":"0x11","b":"0x1","v":1262,"s":"x=1613.8145 y=862.1768 z=10.27144 o=3.67700 maxHp=1262 level=45 combat=true mana=3721 maxMana=3721"}
+{"k":"ev","t":0,"ev":"combatStartParty","a":"0x12","b":"0x2","v":1115,"s":"x=1603.0000 y=865.7500 z=8.94000 o=5.10200 maxHp=1115 level=45 combat=true mana=1894 maxMana=2793"}
+{"k":"ev","t":0,"ev":"combatStartParty","a":"0x13","b":"0x3","v":1468,"s":"x=1607.1801 y=860.3000 z=10.39000 o=0.19400 maxHp=1468 level=45 combat=true mana=0 maxMana=0"}
+{"k":"ev","t":0,"ev":"combatStartParty","a":"0x14","b":"0x4","v":1740,"s":"x=1607.8600 y=860.2000 z=10.51000 o=0.23400 maxHp=1740 level=45 combat=true mana=1917 maxMana=2875"}
+{"k":"ev","t":0,"ev":"combatStartEngaged","a":"0x15","b":"0xA683","v":288,"s":"x=1606.3000 y=857.7210 z=11.60190 o=5.53000 maxHp=3603 level=43 combat=true"}
+{"k":"ev","t":0,"ev":"combatStartIdle","a":"0x16","b":"0xAAB8","v":4434,"s":"x=1633.3000 y=868.3050 z=10.45430 o=5.02655 maxHp=4434 level=45 combat=false homeDist=0"}
+{"k":"ev","t":0,"ev":"combatStartThreat","a":"0x15","b":"0x10","v":0,"s":"threat=500 victim=true"}
+{"k":"ev","t":0,"ev":"combatStartThreat","a":"0x15","b":"0x11","v":1,"s":"threat=25 victim=false"}
+{"k":"ev","t":0,"ev":"combatStartThreat","a":"0x15","b":"0x12","v":2,"s":"threat=125 victim=false"}
+{"k":"ev","t":0,"ev":"combatStartThreat","a":"0x15","b":"0x13","v":3,"s":"threat=100 victim=false"}
+{"k":"ev","t":0,"ev":"combatStartThreat","a":"0x15","b":"0x14","v":4,"s":"threat=75 victim=false"}
+{"k":"ev","t":0,"ev":"combatStartLead","a":"0x10","b":"0x15","v":1500,"s":""}
+{"k":"ev","t":0,"ev":"approachPoint","a":"0x11","b":"0x0","v":0,"s":"x=1613.8145 y=862.1768 z=10.27144"}
+{"k":"ev","t":0,"ev":"approachPoint","a":"0x11","b":"0x0","v":1,"s":"x=1618.1254 y=864.7098 z=9.813212"}
+{"k":"ev","t":0,"ev":"approachLaunch","a":"0x11","b":"0x20","v":1101,"s":"slot=1 requestedMs=1100 points=1 requestedSpeed=4.5644894 speed=4.5644894"}
+{"k":"ev","t":0,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=20.4273 los=true combat=false aggroRange=20.0000 inRange=false","s2":"launch"}
+{"k":"ev","t":0,"ev":"combatStartRelease","a":"0x10","b":"0x0","v":3177,"s":"replay"}
+{"k":"ev","t":197,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"dps assist"}
+{"k":"ev","t":198,"ev":"approachSample","a":"0x11","b":"0x20","v":22,"s":"x=1613.9006 y=862.2274 z=10.262283 gap=4.920583 finalized=false"}
+{"k":"ev","t":198,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=20.3301 los=true combat=false aggroRange=20.0000 inRange=false","s2":"replaySample"}
+{"k":"ev","t":268,"ev":"firstDmg","a":"0x13","b":"0x15","v":186,"s":""}
+{"k":"ev","t":268,"ev":"firstDmg","a":"0x14","b":"0x15","v":100,"s":""}
+{"k":"ev","t":270,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"dps assist"}
+{"k":"ev","t":270,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"add gathering loot"}
+{"k":"ev","t":270,"ev":"firstDmg","a":"0x10","b":"0x15","v":112,"s":""}
+{"k":"ev","t":270,"ev":"creatureDeath","a":"0x15","b":"0x10","v":0,"s":""}
+{"k":"ev","t":271,"ev":"approachSample","a":"0x11","b":"0x20","v":219,"s":"x=1614.672 y=862.68066 z=10.180293 gap=4.022165 finalized=false"}
+{"k":"ev","t":271,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=19.4605 los=true combat=false aggroRange=20.0000 inRange=true","s2":"replaySample"}
+{"k":"ev","t":292,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"dungeon clear follow tank"}
+{"k":"fu","t":293,"g":"0x15","x":1606.3,"y":857.721,"z":11.6019,"hp":0,"alive":false,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fu","t":293,"g":"0x16","x":1633.3,"y":868.305,"z":10.4543,"hp":100,"alive":true,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fb","t":293,"g":"0x10","x":1607.01,"y":857.05,"z":12.04,"hp":93,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":112,"heal":0}
+{"k":"fb","t":293,"g":"0x11","x":1614.95,"y":862.846,"z":10.1503,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":293,"g":"0x14","x":1607.86,"y":860.2,"z":10.51,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":100,"heal":0}
+{"k":"fb","t":293,"g":"0x13","x":1607.18,"y":860.3,"z":10.39,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":186,"heal":0}
+{"k":"fb","t":293,"g":"0x12","x":1603,"y":865.75,"z":8.94,"hp":100,"alive":true,"cbt":false,"eng":"C","vic":"0x0","tgt":"0x15","passive":false,"stay":false,"healerHeld":false,"cast":true,"dmg":0,"heal":0}
+{"k":"ev","t":293,"ev":"approachSample","a":"0x11","b":"0x20","v":291,"s":"x=1614.9539 y=862.8463 z=10.150328 gap=3.6938617 finalized=false"}
+{"k":"ev","t":293,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=19.1435 los=true combat=false aggroRange=20.0000 inRange=true","s2":"replaySample"}
+{"k":"ev","t":518,"ev":"approachSample","a":"0x11","b":"0x20","v":314,"s":"x=1615.044 y=862.89923 z=10.140756 gap=3.588944 finalized=false"}
+{"k":"ev","t":518,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=19.0422 los=true combat=false aggroRange=20.0000 inRange=true","s2":"replaySample"}
+{"k":"ev","t":637,"ev":"engage","a":"0x16","b":"0x11","v":0,"s":""}
+{"k":"ev","t":637,"ev":"approachContact","a":"0x11","b":"0x16","v":43704,"s":"dist=19.0422 los=true combat=true aggroRange=20.0000 inRange=true hookVictim=17 attackVictim=17 attributedVictim=17 x=1633.3 y=868.305 z=10.4543 waypoint=0 path=0 moving=false cause=unknown nearest=17 nearestDist=19.0422 nearestRange=20.0000 spline=32 replay=true","s2":"engage"}
+{"k":"ev","t":638,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"dps assist"}
+{"k":"ev","t":639,"ev":"approachSample","a":"0x11","b":"0x20","v":539,"s":"x=1615.9249 y=863.4169 z=10.047112 gap=2.5628605 finalized=false"}
+{"k":"fu","t":676,"g":"0x15","x":1606.3,"y":857.721,"z":11.6019,"hp":0,"alive":false,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fu","t":676,"g":"0x16","x":1633.3,"y":868.305,"z":10.4543,"hp":100,"alive":true,"cbt":true,"evade":false,"mov":true,"mot":5,"vic":"0x10","thr":"0x10"}
+{"k":"fb","t":676,"g":"0x10","x":1607.01,"y":857.05,"z":12.04,"hp":93,"alive":true,"cbt":true,"eng":"C","vic":"0x16","tgt":"0x16","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":112,"heal":0}
+{"k":"fb","t":676,"g":"0x11","x":1616.4,"y":863.695,"z":9.99675,"hp":100,"alive":true,"cbt":true,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":676,"g":"0x14","x":1607.86,"y":860.2,"z":10.51,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":100,"heal":0}
+{"k":"fb","t":676,"g":"0x13","x":1607.18,"y":860.3,"z":10.39,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":186,"heal":0}
+{"k":"fb","t":676,"g":"0x12","x":1603,"y":865.75,"z":8.94,"hp":100,"alive":true,"cbt":false,"eng":"C","vic":"0x0","tgt":"0x15","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"ev","t":677,"ev":"approachSample","a":"0x11","b":"0x20","v":660,"s":"x=1616.3987 y=863.6952 z=9.996753 gap=2.0110977 finalized=false"}
+{"k":"ev","t":899,"ev":"approachSample","a":"0x11","b":"0x20","v":697,"s":"x=1616.5436 y=863.78033 z=9.981354 gap=1.8423319 finalized=false"}
+{"k":"fu","t":1002,"g":"0x15","x":1606.3,"y":857.721,"z":11.6019,"hp":0,"alive":false,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fu","t":1002,"g":"0x16","x":1633.3,"y":868.305,"z":10.4543,"hp":100,"alive":true,"cbt":true,"evade":false,"mov":true,"mot":5,"vic":"0x10","thr":"0x10"}
+{"k":"fb","t":1002,"g":"0x10","x":1607.01,"y":857.05,"z":12.04,"hp":93,"alive":true,"cbt":true,"eng":"C","vic":"0x16","tgt":"0x16","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":112,"heal":0}
+{"k":"fb","t":1002,"g":"0x11","x":1617.41,"y":864.291,"z":9.88896,"hp":100,"alive":true,"cbt":true,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":1002,"g":"0x14","x":1607.86,"y":860.2,"z":10.51,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":100,"heal":0}
+{"k":"fb","t":1002,"g":"0x13","x":1607.18,"y":860.3,"z":10.39,"hp":100,"alive":true,"cbt":true,"eng":"C","vic":"0x0","tgt":"0x16","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":186,"heal":0}
+{"k":"fb","t":1002,"g":"0x12","x":1603,"y":865.75,"z":8.94,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"ev","t":1002,"ev":"approachSample","a":"0x11","b":"0x20","v":919,"s":"x=1617.4127 y=864.2911 z=9.888959 gap=0.830008 finalized=false"}
+{"k":"ev","t":1045,"ev":"approachSample","a":"0x11","b":"0x20","v":1023,"s":"x=1617.82 y=864.53033 z=9.845675 gap=0.35571772 finalized=false"}
+{"k":"ev","t":1306,"ev":"approachSample","a":"0x11","b":"0x20","v":1068,"s":"x=1617.9962 y=864.63385 z=9.826946 gap=0.15044422 finalized=false"}
+{"k":"fu","t":1400,"g":"0x15","x":1606.3,"y":857.721,"z":11.6019,"hp":0,"alive":false,"cbt":false,"evade":false,"mov":false,"mot":0,"vic":"0x0","thr":"0x0"}
+{"k":"fu","t":1400,"g":"0x16","x":1630.5,"y":867.542,"z":10.568,"hp":100,"alive":true,"cbt":true,"evade":false,"mov":true,"mot":5,"vic":"0x10","thr":"0x10"}
+{"k":"fb","t":1400,"g":"0x10","x":1609.61,"y":858.164,"z":11.7268,"hp":93,"alive":true,"cbt":true,"eng":"C","vic":"0x16","tgt":"0x16","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":112,"heal":0}
+{"k":"fb","t":1400,"g":"0x11","x":1618.13,"y":864.71,"z":9.81321,"hp":100,"alive":true,"cbt":true,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"fb","t":1400,"g":"0x14","x":1607.86,"y":860.2,"z":10.51,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":100,"heal":0}
+{"k":"fb","t":1400,"g":"0x13","x":1607.18,"y":860.3,"z":10.39,"hp":100,"alive":true,"cbt":true,"eng":"C","vic":"0x0","tgt":"0x16","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":186,"heal":0}
+{"k":"fb","t":1400,"g":"0x12","x":1603,"y":865.75,"z":8.94,"hp":100,"alive":true,"cbt":false,"eng":"NC","vic":"0x0","tgt":"0x0","passive":false,"stay":false,"healerHeld":false,"cast":false,"dmg":0,"heal":0}
+{"k":"ev","t":1400,"ev":"approachVeto","a":"0x11","b":"0x0","v":0,"s":"add gathering loot"}
+{"k":"ev","t":1400,"ev":"approachSample","a":"0x11","b":"0x20","v":1101,"s":"x=1618.1254 y=864.7098 z=9.813212 gap=0 finalized=true"}
+{"k":"ev","t":1400,"ev":"approachHandback","a":"0x11","b":"0x20","v":1101,"s":""}
