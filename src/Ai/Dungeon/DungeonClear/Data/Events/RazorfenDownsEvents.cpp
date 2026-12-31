@@ -86,15 +86,14 @@ void RegisterRazorfenDownsEvents(std::vector<DungeonEvent>& out)
                       .PanelBeforeBoss(/*Tuten'kash*/ 7355)
                       // Dynamic pulls stand down here while the summon event is
                       // pending. Clear nearby trash before it can join a wave.
-                      // Condition 4 only holds within its ring range of the gong,
-                      // so the outer part of this radius is cleared by pulling
-                      // from there, not by walking out to it. The lower-hall
-                      // packs are beyond the radius and are left alone.
+                      // The tank can walk out to melee the outer packs without
+                      // leaving the event's ring range. The lower-hall packs
+                      // are beyond the sweep radius and are left alone.
                       .ClearRadius(RFD_GONG_X, RFD_GONG_Y, RFD_GONG_Z, /*radius*/ 50.0f)
-                      // searchRadius must cover condition 4's ring range (30yd)
-                      // so a tank parked at the far edge still finds the gong and
+                      // searchRadius must cover condition 4's ring range (55yd)
+                      // so a tank at the far edge still finds the gong and
                       // HopTos the last yards to Use() it.
-                      .UseGO(/*gong*/ 148917, /*searchRadius*/ 35.0f)
+                      .UseGO(/*gong*/ 148917, /*searchRadius*/ 60.0f)
                       .Build());
 
     out.push_back(EventBuilder(129, 2, "Approach Tuten'kash")
@@ -131,10 +130,10 @@ namespace
     // kill flips bit 0 of the completed-encounter mask — the authoritative "the
     // gong event is finished" signal even after his corpse despawns.
     constexpr uint32 RFD_TUTENKASH_BIT = 0;
-    // How close the tank must be to the gong for the ring to fire. Comfortably
-    // larger than the boss engage range so the event takes over the instant
-    // boss-nav has parked the tank at the gong, before the stall escalates.
-    constexpr float RFD_GONG_RING_RANGE = 30.0f;
+    // Larger than both the boss engage range and the 50yd room sweep. This lets
+    // the event take over near the gong and stay due while the tank closes on
+    // outer trash, without boss navigation turning the tank back mid-pull.
+    constexpr float RFD_GONG_RING_RANGE = 55.0f;
     // How far the "Approach Tuten'kash" condition scans for the summoned boss.
     // He spawns ~83yd from the gong (where the tank rings), so this must reach
     // that far to detect him at his summon spot; the grid around the party is
