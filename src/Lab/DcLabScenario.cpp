@@ -23,7 +23,7 @@ namespace DcLabScenario
         std::set<std::string> const kOps = {
             "spawn", "aggro", "startPatrol", "forceCallForHelp", "fear", "knockback", "stun", "root",
             "daze", "evade", "dropCombat", "kill", "door", "spawnLosBlocker", "setReact", "humanAction",
-            "note"};
+            "instanceData", "pin", "unpin", "note"};
 
         // Pipeline events an injection may key on (DcLabRecorder pull events).
         std::set<std::string> const kEvents = {
@@ -386,6 +386,18 @@ namespace DcLabScenario
                 if (!found)
                 {
                     *err = "injection spawns unknown synthetic actor '" + tag + "'";
+                    return false;
+                }
+            }
+            if (inj.what.op == "instanceData")
+            {
+                Value const& pairs = inj.what.args["instanceData"];
+                bool ok = pairs.IsArray() && !pairs.arr.empty();
+                for (Value const& kv : pairs.arr)
+                    ok &= kv.IsArray() && kv.arr.size() == 2;
+                if (!ok)
+                {
+                    *err = "instanceData must be a non-empty list of [type, value] pairs";
                     return false;
                 }
             }

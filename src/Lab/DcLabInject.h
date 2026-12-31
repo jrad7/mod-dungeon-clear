@@ -24,6 +24,8 @@ class DcLabInjector
 {
 public:
     explicit DcLabInjector(DcLabJob& job);
+    // Releases every unit this run pinned, so a hold never outlives its run.
+    ~DcLabInjector();
 
     // Pull events drained from the recorder this tick (shared with the puppet).
     void Tick(std::vector<std::pair<std::uint32_t, std::string>> const& events);
@@ -52,6 +54,7 @@ private:
     DcLabJob& _job;
     std::vector<DcLabTrigger> _triggers;
     std::vector<Patrol> _patrols;
+    std::vector<ObjectGuid> _pinned;
 };
 
 #endif  // _PLAYERBOT_DCLABINJECT_H
