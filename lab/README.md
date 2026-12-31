@@ -125,10 +125,17 @@ positions against the single straight segment in the scenario.
 
 These are anonymized excerpts from one live batch, not full runs for
 rescoring. They retain the five bots, two relevant creatures, selected
-frames and events. Both full runs timed out on `pack:bend` at 55 s. O2
-also flagged later attacks on a Scarab and a different Shadowcaster.
-The scenarios expect O2 and O10 to pass; successful playback alone is
-not a passing calibration.
+frames and events. That batch still ran on to a later pack, so the
+recordings do not end where the scenarios now do.
+
+Both scenarios end once the Shadowcaster and the Witch Doctor are dead,
+with a 55 s timeout. In one live pair `direct` passed in 10.0 s. `flee`
+killed both in 6.5 s with no deaths but failed O2: the Witch Doctor
+joined on the priest, and a DPS hit it 0.2 s after the tank's first hit,
+inside the 1.5 s lead. `flee` records that as an open known failure, so a
+batch reports it as `expected-fail` (`x`). An `unexpected-pass` there
+means no early hit happened in that run. Successful playback alone is not
+a passing calibration.
 
 To repeat in game, set `DungeonClear.Lab.MaxParties = 1` to reuse one
 party and run the two scenarios together:
