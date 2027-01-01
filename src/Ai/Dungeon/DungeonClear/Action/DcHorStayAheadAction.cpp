@@ -116,7 +116,7 @@ namespace
         if (!inst || inst->GetBossState(DATA_LICH_KING) != IN_PROGRESS)
             return v;
 
-        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(NPC_LICH_KING));
+        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(DATA_LICH_KING));
         if (!lk || !lk->IsAlive())
             return v;
 
@@ -129,7 +129,7 @@ namespace
         // channel), but there is still a right direction, and the last stand point
         // this bot can compute is better than none: fall back to the end of the
         // path, which is forward from everywhere.
-        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(NPC_LEADER_PART2));
+        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(DATA_SYLVANAS_PART2));
         uint8 const leaderStop =
             leader && leader->IsAlive()
                 ? StopIndexNear(leader->GetPositionX(), leader->GetPositionY())

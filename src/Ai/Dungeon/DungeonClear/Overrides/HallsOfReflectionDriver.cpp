@@ -248,23 +248,13 @@ namespace
         bool attackable = false;   // ...and not IMMUNE_TO_PC
     };
 
-    // THE TWO BOSSES ARE LOOKED UP BY DATA SLOT, NOT BY ENTRY, and this is the one
-    // place on this map where the two conventions differ.
+    // THE TWO BOSSES ARE LOOKED UP BY DATA SLOT, NOT BY ENTRY, like everything
+    // else on this map — see the slot block in DungeonEventTables.h.
     //
-    // InstanceScript::LoadObjectData stores `objectInfo[entry] = type` and
-    // OnCreatureCreate then files the guid under the TYPE — so GetGuidData()'s
-    // key is whatever the second column of instance_halls_of_reflection's
-    // creatureData says. For most of this map's rows that column repeats the
-    // entry ({ NPC_SYLVANAS_PART1, NPC_SYLVANAS_PART1 }, and likewise the part-2
-    // leader, the Lich King and the Frostsworn General), which is why every other
-    // lookup in this file passes an entry. Falric and Marwyn are the exceptions:
-    // their rows are { NPC_FALRIC, DATA_FALRIC } and { NPC_MARWYN, DATA_MARWYN },
-    // so they are filed under 0 and 1.
-    //
-    // A lookup on 38112 therefore returns ObjectGuid::Empty for ever — which
-    // reads as "no boss is up", which would hold the party at the camp through
-    // both boss fights instead of yielding the tick to the rotation. Silent, and
-    // it would have looked like a throughput problem.
+    // A lookup on 38112 returns ObjectGuid::Empty for ever — which reads as "no
+    // boss is up", which would hold the party at the camp through both boss
+    // fights instead of yielding the tick to the rotation. Silent, and it would
+    // have looked like a throughput problem.
     BossProbe ProbeWaveBosses(InstanceScript* inst)
     {
         BossProbe p;
@@ -335,10 +325,10 @@ namespace
             return ObjectiveArriveResult::Done;
 
         // 2. The leader, through the instance's GUID store rather than a grid
-        // scan. THE KEY IS 37223 ON BOTH FACTIONS: OnCreatureCreate stores her
-        // under her spawn entry before UpdateEntry()ing her to Jaina (37221) for
-        // an Alliance instance, so a lookup on 37221 finds nothing at all.
-        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(NPC_LEADER_PART1));
+        // scan. One slot on both factions: OnCreatureCreate files her under her
+        // spawn entry's slot before UpdateEntry()ing her to Jaina for an Alliance
+        // instance.
+        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(DATA_SYLVANAS_PART1));
         if (!leader || !leader->IsAlive() || !leader->IsVisible())
             return ObjectiveArriveResult::Running;
 
@@ -618,12 +608,12 @@ namespace
 
         // THE CUTSCENE HAS RUN. Wait for the ONE thing that matters after it: the
         // part-2 leader carrying a gossip flag at LeaderEscapePos, ~21 seconds
-        // after the trigger. Note the GUID key is 37554 on both factions, for the
-        // same OnCreatureCreate reason as part 1.
+        // after the trigger. One guid slot on both factions, for the same
+        // OnCreatureCreate reason as part 1.
         if (inst->GetPersistentData(PERSISTENT_DATA_LK_INTRO))
         {
             Creature* leader =
-                inst->instance->GetCreature(inst->GetGuidData(NPC_LEADER_PART2));
+                inst->instance->GetCreature(inst->GetGuidData(DATA_SYLVANAS_PART2));
             if (leader && leader->IsAlive() && leader->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
             {
                 LOG_INFO("playerbots.dungeonclear",
@@ -758,11 +748,11 @@ namespace
 
         DcRunState& st = DcRun::Of(context);
 
-        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(NPC_LEADER_PART2));
+        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(DATA_SYLVANAS_PART2));
         if (!leader || !leader->IsAlive())
             return ObjectiveArriveResult::Running;
 
-        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(NPC_LICH_KING));
+        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(DATA_LICH_KING));
 
         constexpr float kMusterRadius = 12.0f;
         HorPartyView const party = HorParty(bot, leader->GetPositionX(), leader->GetPositionY(),
@@ -1020,8 +1010,8 @@ namespace
 
         DcRunState& st = DcRun::Of(context);
 
-        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(NPC_LEADER_PART2));
-        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(NPC_LICH_KING));
+        Creature* leader = inst->instance->GetCreature(inst->GetGuidData(DATA_SYLVANAS_PART2));
+        Creature* lk = inst->instance->GetCreature(inst->GetGuidData(DATA_LICH_KING));
 
         DcHorEscape::Inputs in;
         in.active = inst->GetBossState(DATA_LICH_KING) == IN_PROGRESS;

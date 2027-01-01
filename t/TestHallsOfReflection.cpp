@@ -1471,13 +1471,11 @@ TEST(DungeonEventHallsOfReflectionTest, TheInstanceDataSlotsMatchTheCoreEnum)
     EXPECT_EQ(DATA_BATTERED_HILT, 6u);
     EXPECT_EQ(DATA_WAVE_NUMBER, 8u);
 
-    // AND THE TWO BOSSES' GetGuidData KEYS ARE THOSE SAME DATA SLOTS, not their
-    // entries. instance_halls_of_reflection's creatureData files most of this map
-    // under the entry ({ NPC_SYLVANAS_PART1, NPC_SYLVANAS_PART1 }) but Falric and
-    // Marwyn under a DATA_ type, and LoadObjectData keys the guid store by TYPE —
-    // so a lookup on 38112 returns ObjectGuid::Empty for ever, which reads as "no
-    // boss is up" and would hold the party at the camp through both boss fights
-    // instead of yielding the tick to the rotation.
+    // GetGuidData takes these slots too, never a creature entry: LoadObjectData
+    // keys the guid store by TYPE, so a lookup on 38112 or 37223 returns
+    // ObjectGuid::Empty for ever. TestHallsOfReflectionCoreSlots.cpp checks the real header.
+    EXPECT_EQ(DATA_SYLVANAS_PART1, 18u);
+    EXPECT_EQ(DATA_SYLVANAS_PART2, 22u);
     EXPECT_LT(DATA_FALRIC, 3u) << "a boss-state index, and also Falric's guid key";
     EXPECT_LT(DATA_MARWYN, 3u) << "a boss-state index, and also Marwyn's guid key";
 
