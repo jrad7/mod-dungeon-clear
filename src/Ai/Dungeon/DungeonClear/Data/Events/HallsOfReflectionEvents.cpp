@@ -90,10 +90,11 @@
 //
 // AZEROTHCORE FACTS ENCODED HERE, so nobody "fixes" them:
 //
-//   * THE LEADER'S INSTANCE GUID KEY IS 37223 ON BOTH FACTIONS (37554 for part
-//     2). InstanceScript::OnCreatureCreate stores the object under its current
-//     entry BEFORE instance_halls_of_reflection UpdateEntry()s it to the
-//     Alliance entry, so a lookup on 37221 / 36955 resolves nothing at all.
+//   * THE LEADER'S INSTANCE GUID KEY IS A DATA SLOT, THE SAME ONE ON BOTH
+//     FACTIONS (DATA_SYLVANAS_PART1, DATA_SYLVANAS_PART2). InstanceScript::
+//     OnCreatureCreate files the object under its spawn entry's slot BEFORE
+//     instance_halls_of_reflection UpdateEntry()s it to the Alliance entry. A
+//     lookup by any creature entry resolves nothing at all.
 //
 //   * GetData(DATA_BATTERED_HILT) DOES NOT MOVE WHEN THE INTRO GOSSIP IS TAKEN.
 //     OnGossipSelect calls SetData(DATA_BATTERED_HILT, 1), and that case only
