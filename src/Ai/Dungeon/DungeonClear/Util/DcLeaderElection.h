@@ -18,6 +18,7 @@ namespace DcLeaderElection
     {
         bool runOwner = false;  // its own DcRunState is enabled
         bool mainTank = false;  // it is the tank PlayerbotAI::GetMainTankGuid names
+        bool testRunTank = false;  // TestRun explicitly assigned it for this party
     };
 
     // Index of the leader in `candidates`, or -1 when there is none.
@@ -30,13 +31,19 @@ namespace DcLeaderElection
     // clear cannot lead with; the first candidate, in the same group order,
     // leads then.
     //
-    // A tank that holds a run wins over both: the run lives on the bot `dc on`
+    // At TestRun startup, its designated tank wins over the Playerbots
+    // fallback, which cannot see TestRun's tank assignment in an ordinary party.
+    //
+    // A tank that holds a run still wins: the run lives on the bot `dc on`
     // reached, and a new election mid-run would hand the lead to a tank with no
     // run, and nobody would drive.
     inline int Elect(std::vector<Candidate> const& candidates)
     {
         for (std::size_t i = 0; i < candidates.size(); ++i)
             if (candidates[i].runOwner)
+                return static_cast<int>(i);
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            if (candidates[i].testRunTank)
                 return static_cast<int>(i);
         for (std::size_t i = 0; i < candidates.size(); ++i)
             if (candidates[i].mainTank)

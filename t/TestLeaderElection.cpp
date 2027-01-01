@@ -43,6 +43,20 @@ TEST(DcLeaderElectionTest, PlayerbotsMainTankLeads)
     EXPECT_EQ(Elect(c), 2);
 }
 
+TEST(DcLeaderElectionTest, TestRunTankBeatsPlayerbotsFallback)
+{
+    Candidate assigned = Tank();
+    assigned.testRunTank = true;
+    EXPECT_EQ(Elect({Tank(true), assigned}), 1);
+}
+
+TEST(DcLeaderElectionTest, TestRunTankDoesNotReplaceRunOwner)
+{
+    Candidate assigned = Tank();
+    assigned.testRunTank = true;
+    EXPECT_EQ(Elect({assigned, Tank(true), Tank(false, true)}), 2);
+}
+
 // The run lives on the tank `dc on` reached. A Main Tank flagged after the
 // start, or the first tank in the group, does not take it away.
 TEST(DcLeaderElectionTest, RunOwnerKeepsTheLead)

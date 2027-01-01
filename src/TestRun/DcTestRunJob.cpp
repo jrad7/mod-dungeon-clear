@@ -1610,10 +1610,18 @@ void DcTestRunJob::TickStarting()
         _dcOnIssued = true;
     }
 
-    // Retry `dc on` each tick until the enabled flag sticks (roster/context
-    // timing) or the stage times out.
+    // In ordinary parties the raid-only Main Tank flag cannot express the
+    // assigned role. Prefer this tank at startup without changing bot roles.
+    DcRunState& run = DcRun::Of(ctx);
+    if (Group* group = tank->GetGroup(); group && !group->isRaidGroup())
+        run.testRunTankGroup = group->GetGUID();
+
+    // Retry until the enabled flag sticks or the stage times out. This also
+    // lets an election cached before the assignment expire. Once enabled, the
+    // run owner keeps the lead without the designation.
     tankAI->DoSpecificAction("dc on", Event("dc", "", FindGm()), true);
-    if (DcRun::Of(ctx).enabled)
+    run.testRunTankGroup.Clear();
+    if (run.enabled)
     {
         if (_isScenario)
         {
