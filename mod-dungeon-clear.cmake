@@ -124,6 +124,7 @@ if (BUILD_TESTING)
             "${MOD_PATH}/t/TestHallsOfReflection.cpp"
             "${MOD_PATH}/t/TestCullingOfStratholme.cpp"
             "${MOD_PATH}/t/TestTrialOfTheChampion.cpp"
+            "${MOD_PATH}/t/TestTrialOfTheChampionCoreSlots.cpp"
             "${MOD_PATH}/t/TestOculus.cpp"
             "${MOD_PATH}/t/TestGundrak.cpp"
             "${MOD_PATH}/t/TestBlackwingLair.cpp"
