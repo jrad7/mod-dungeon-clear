@@ -9,6 +9,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 
 #include "Creature.h"
+#include "GameObjectData.h"
 #include "InstanceScript.h"
 #include "Player.h"
 #include "SharedDefines.h"
