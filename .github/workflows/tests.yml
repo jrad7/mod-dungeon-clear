@@ -74,6 +74,20 @@ jobs:
               echo "no patch needed"
           fi
 
+      # mod-playerbots #3180 uses std::ranges::stable_partition, whose subrange
+      # result clang < 16 cannot compile against libstdc++; 22.04 ships clang 14.
+      # Self-retiring: a no-op once upstream drops the call. Also removable once
+      # this job builds with clang 16+.
+      - name: Patch mod-playerbots (clang 14 vs std::ranges)
+        run: |
+          f=modules/mod-playerbots/src/Ai/Raid/TK/Util/TKHelpers.cpp
+          if grep -q 'std::ranges::stable_partition(healers,' "$f"; then
+              sed -i 's/std::ranges::stable_partition(healers,/std::stable_partition(healers.begin(), healers.end(),/' "$f"
+              echo "::warning file=$f::patched std::ranges::stable_partition for clang 14 (mod-playerbots #3180)"
+          else
+              echo "no patch needed"
+          fi
+
       # 2. Cheap, build-free gates first.
       - name: Determinism lint
         run: bash modules/mod-dungeon-clear/tools/check_determinism.sh
