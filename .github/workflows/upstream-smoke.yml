@@ -68,6 +68,20 @@ jobs:
         with:
           path: modules/mod-dungeon-clear
 
+      # mod-playerbots #3180 uses std::ranges::stable_partition, whose subrange
+      # result clang < 16 cannot compile against libstdc++; 22.04 ships clang 14.
+      # Self-retiring: a no-op once upstream drops the call. Also removable once
+      # this job builds with clang 16+.
+      - name: Patch mod-playerbots (clang 14 vs std::ranges)
+        run: |
+          f=modules/mod-playerbots/src/Ai/Raid/TK/Util/TKHelpers.cpp
+          if grep -q 'std::ranges::stable_partition(healers,' "$f"; then
+              sed -i 's/std::ranges::stable_partition(healers,/std::stable_partition(healers.begin(), healers.end(),/' "$f"
+              echo "::warning file=$f::patched std::ranges::stable_partition for clang 14 (mod-playerbots #3180)"
+          else
+              echo "no patch needed"
+          fi
+
       # 2. Configure exactly like deployment-files/build.sh: clang, mold, static
       #    scripts+modules, tools off, no tests (this job is a COMPILE smoke).
       - name: Configure
