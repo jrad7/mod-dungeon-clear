@@ -80,6 +80,9 @@ public:
         // to stock LootRollAction) when off. Last-registration-wins.
         creators["loot roll"] = &DungeonClearActionContext::better_loot_roll;
 
+        // Keep stock loot selection; guard the proposed walk before tank contact.
+        creators["move to loot"] = &DungeonClearActionContext::follower_move_to_loot;
+
         // Override mod-playerbots' "auto release" so dead bots stay dead instead
         // of releasing to the graveyard. Dungeon/raid maps only, gated by
         // DungeonClear.PreventBotRelease; inert (defers to stock) when that flag
@@ -89,6 +92,7 @@ public:
     }
 
 private:
+    static Action* follower_move_to_loot(PlayerbotAI* ai);
     static Action* advance(PlayerbotAI* ai) { return new DungeonClearAdvanceAction(ai); }
     static Action* engage_trash(PlayerbotAI* ai) { return new DungeonClearEngageTrashAction(ai); }
     static Action* engage_boss(PlayerbotAI* ai) { return new DungeonClearEngageBossAction(ai); }

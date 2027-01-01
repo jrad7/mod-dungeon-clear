@@ -94,8 +94,8 @@ void DcLootPolicy::StripSkippedLoot(PlayerbotAI* botAI)
     for (auto it = skip.begin(); it != skip.end();)
     {
         // Sticky entries (permanent skip reason — empty / below-floor / un-
-        // takeable by nature) never expire; only DisableDungeonClear clears them.
-        if (it->second != LOOT_SKIP_STICKY && now >= it->second)
+        // takeable by nature) never expire; the run lifecycle clears them.
+        if (SkipExpired(now, it->second))
         {
             // Expired — drop it so a residual transient block can be retried
             // once (a second looter who has since left the corpse, own loot
@@ -135,18 +135,7 @@ void DcLootPolicy::GiveUpCurrentLoot(PlayerbotAI* botAI, uint32 ttlMs)
 
     std::map<ObjectGuid, uint32>& skip =
         ctx->GetValue<std::map<ObjectGuid, uint32>&>(DcKey::LootSkip)->Get();
-    if (ttlMs == LOOT_SKIP_STICKY)
-    {
-        skip[guid] = LOOT_SKIP_STICKY;  // never expires (permanent skip reason)
-        return;
-    }
-    // A real ttl: store the expiry. Guard the one-tick window every ~49 days
-    // where getMSTime() + ttlMs wraps to exactly the sticky sentinel — bump it
-    // off 0 so a transient skip is never mistaken for a permanent one.
-    uint32 expiry = getMSTime() + ttlMs;
-    if (expiry == LOOT_SKIP_STICKY)
-        expiry = 1u;
-    skip[guid] = expiry;
+    skip[guid] = SkipExpiry(getMSTime(), ttlMs);
 }
 bool DcLootPolicy::MaybeGiveUpCampedLoot(PlayerbotAI* botAI, uint32 campTimeoutMs, uint32 giveUpTtlMs)
 {
