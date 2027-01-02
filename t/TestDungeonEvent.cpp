@@ -1801,6 +1801,11 @@ TEST(DungeonEventRegistryTest, WailingCavernsDiscipleEscort)
     EXPECT_EQ(esc.gossipOption, 0);        // "Let the event begin!"
     EXPECT_EQ(esc.escortDoneEntry, 3654u); // Mutanus the Devourer
     EXPECT_EQ(esc.escortDoneBit, 7);       // his DungeonEncounter bit
+
+    // The party may be 119 yd from the ritual chamber after fighting the late
+    // ambush. It must still be able to reacquire the living Disciple there.
+    EXPECT_GE(esc.radius, 119.0f);
+    EXPECT_LE(esc.radius, 120.0f);         // SmartAI's in-instance escort leash
 }
 
 // ZulFarrak Zum'rah wake-up (map 209, id 3). He spawns FRIENDLY (faction 35) and

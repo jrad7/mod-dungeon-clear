@@ -88,6 +88,11 @@ void RegisterWailingCavernsEvents(std::vector<DungeonEvent>& out)
     constexpr float WC_DISCIPLE_X = -134.97f;
     constexpr float WC_DISCIPLE_Y = 125.40f;
     constexpr float WC_DISCIPLE_Z = -78.09f;
+    // SmartAI keeps an in-instance escort active up to 120 yd from its group.
+    // After the late ambush the tank can be outside DC's default 80 yd scan
+    // while the Disciple is still alive in the ritual chamber. Keep looking
+    // within the native leash so the driver can walk back instead of holding.
+    constexpr float WC_DISCIPLE_SEARCH_RADIUS = 120.0f;
 
     // --- The RETURN-FALL: drop off Verdan's shelf to the lower caverns --------
     // After Verdan the dungeon's last objective (the Disciple escort) sits back
@@ -158,7 +163,9 @@ void RegisterWailingCavernsEvents(std::vector<DungeonEvent>& out)
             // Step 1: start (gossip menu 201 option 0), follow + protect, and
             //         complete on Mutanus (3654, encounter bit 7).
             .EscortCreature(/*escortee*/ 3678, /*startGossipOption*/ 0,
-                            /*doneEntry*/ 3654, /*doneBit*/ 7)
+                            /*doneEntry*/ 3654, /*doneBit*/ 7,
+                            /*standoff*/ 5.0f, /*threatRadius*/ 18.0f, /*threatZBand*/ 20.0f,
+                            WC_DISCIPLE_SEARCH_RADIUS)
             .Build());
 }
 
