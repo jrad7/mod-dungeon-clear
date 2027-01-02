@@ -152,6 +152,8 @@ the same point of the pull on every run.
 | `{"startPatrol": "<ref>", "path": [[x,y,z],...]}` | walk mobs along a path (default: to the party start) |
 | `{"forceCallForHelp": "<ref>", "radius": 15}` | `Creature::CallForHelp` now |
 | `{"stun"\|"root"\|"fear"\|"daze": "<ref>", "spell": id, "durationMs": n}` | aura on the unit (defaults: Hammer of Justice, Frost Nova, Fear, Dazed) |
+| `{"pin"\|"unpin": "<ref>"}` | hold units in place with a unit-state root that cannot be dispelled; released at the end of the run |
+| `{"instanceData": [[type, value], ...]}` | `InstanceScript::SetData` for each pair, e.g. to open an event gated on bosses this scenario hides |
 | `{"knockback": "<ref>", "from": "<ref>", "speedXY": 10, "speedZ": 5}` | knock back away from `from` |
 | `{"evade": "<ref>"}` / `{"dropCombat": "<ref>"}` / `{"kill": "<ref>"}` | |
 | `{"door": spawnId, "state": "open\|close"}` | set a door's state |

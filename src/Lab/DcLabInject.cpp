@@ -5,12 +5,14 @@
 
 #include "Lab/DcLabInject.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "GameObject.h"
+#include "InstanceScript.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -234,6 +236,19 @@ void DcLabInjector::Tick(std::vector<std::pair<uint32, std::string>> const& even
     TickPatrols();
 }
 
+DcLabInjector::~DcLabInjector()
+{
+    Player* tank = _job.Tank();
+    for (ObjectGuid const& g : _pinned)
+    {
+        Unit* u = g.IsPlayer() ? ObjectAccessor::FindPlayer(g) : nullptr;
+        if (!u && tank)
+            u = tank->GetMap()->GetCreature(g);
+        if (u)
+            u->SetControlled(false, UNIT_STATE_ROOT);
+    }
+}
+
 void DcLabInjector::TickPatrols()
 {
     Player* tank = _job.Tank();
@@ -455,6 +470,36 @@ void DcLabInjector::Fire(std::size_t idx)
             puppet->Do(a);
         else
             note = "no human in this scenario";
+    }
+    else if (op == "instanceData")
+    {
+        // [[type, value], ...] through the map's InstanceScript::SetData, the
+        // way a boss script records an encounter (opens gossip conditions on
+        // instance data without killing anything).
+        if (InstanceScript* inst = tank->GetInstanceScript())
+            for (DcLabJson::Value const& kv : a["instanceData"].arr)
+            {
+                uint32 const type = static_cast<uint32>(kv.arr[0].AsNumber());
+                uint32 const value = static_cast<uint32>(kv.arr[1].AsNumber());
+                inst->SetData(type, value);
+                note += (note.empty() ? "" : " ") + std::to_string(type) + "=" + std::to_string(value);
+            }
+        else
+            note = "no instance script";
+    }
+    else if (op == "pin" || op == "unpin")
+    {
+        // Unit-state root: unlike the "root" aura it cannot be dispelled.
+        bool const pin = op == "pin";
+        for (Unit* u : Resolve(_job, a[op].AsString()))
+        {
+            u->SetControlled(pin, UNIT_STATE_ROOT);
+            if (pin)
+                _pinned.push_back(u->GetGUID());
+            else
+                _pinned.erase(std::remove(_pinned.begin(), _pinned.end(), u->GetGUID()), _pinned.end());
+            first = first ? first : u->GetGUID().GetRawValue();
+        }
     }
     else if (op == "note")
         note = a["note"].AsString();

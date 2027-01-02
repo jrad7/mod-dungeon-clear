@@ -141,6 +141,37 @@ TEST(DcLabScenario, CompTokens)
     EXPECT_EQ(c.size(), 5u);
 }
 
+TEST(DcLabScenario, InstanceDataAndPinOps)
+{
+    Scenario const s = ParseOk(R"({
+        "geometry": {"map": 43, "objective": 3654}, "party": {"start": [1, 2, 3]},
+        "actors": {"native": {"keep": [18675]}},
+        "injections": [
+            {"when": {"atMs": 0}, "do": {"instanceData": [[0, 3], [1, 3]]}},
+            {"when": {"atMs": 0}, "do": {"pin": "tank"}},
+            {"when": {"predicate": "tankDistToPack >= 100"}, "do": {"unpin": "tank"}}
+        ]
+    })");
+    ASSERT_EQ(s.injections.size(), 3u);
+    EXPECT_EQ(s.injections[0].what.op, "instanceData");
+    EXPECT_EQ(s.injections[1].what.op, "pin");
+    EXPECT_EQ(s.injections[2].what.op, "unpin");
+    EXPECT_EQ(s.injections[2].label, "unpin@tankDistToPack>=100.000000");
+
+    for (char const* bad : {R"([])", R"([[0]])", R"([[0, 3, 1]])", R"(3)"})
+    {
+        std::string const text = std::string(R"({"geometry": {"map": 43}, "party": {"start": [1, 2, 3]},
+            "actors": {"native": {"keep": [1]}}, "injections": [{"when": {"atMs": 0}, "do": {"instanceData": )") +
+                                  bad + "}}]}";
+        DcLabJson::Value v;
+        std::string err;
+        ASSERT_TRUE(DcLabJson::Parse(text, v, &err)) << err;
+        Scenario out;
+        EXPECT_FALSE(Parse(v, "museum/x", out, &err)) << bad;
+        EXPECT_NE(err.find("[type, value]"), std::string::npos) << bad << ": " << err;
+    }
+}
+
 TEST(DcLabScenario, GlobAndPartyKey)
 {
     EXPECT_TRUE(GlobMatch("museum/*", "museum/outside/stockade"));
