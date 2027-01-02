@@ -12,10 +12,14 @@
 
 #include <vector>
 
+#include "ScriptDefines/GlobalScript.h"
+#include "ScriptMgr.h"
+
 #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 #include "Ai/Dungeon/DungeonClear/Data/BossPullbackRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcAnchorDone.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcDifficulty.h"
 
 namespace
@@ -36,6 +40,16 @@ namespace
                 return &b;
         return nullptr;
     }
+
+    // Opens SetBossNumber, and sizes the hook list SetBossState reads.
+    struct Aq40Script : InstanceScript
+    {
+        Aq40Script() : InstanceScript(nullptr)
+        {
+            ScriptRegistry<GlobalScript>::InitEnabledHooksIfNeeded(GLOBALHOOK_END);
+            SetBossNumber(9);
+        }
+    };
 }
 
 TEST(DcClassicRaidsTest, ZulGurubAddsArlokkOnTheGong)
@@ -113,10 +127,29 @@ TEST(DcClassicRaidsTest, AhnQirajAddsOuroOnHisMound)
     DungeonBossInfo const* ouro = FindEntry(out, 15517);
     ASSERT_NE(ouro, nullptr);
     EXPECT_EQ(ouro->kind, DungeonAnchorKind::Boss);
-    EXPECT_EQ(ouro->doneBossStateIndex, 8);  // DATA_OURO
+    EXPECT_EQ(ouro->doneBossStateIndex, 7);  // DATA_OURO
     EXPECT_GE(ouro->encounterIndex, 32u);
     EXPECT_EQ(ouro->orderOverride, 7);
     EXPECT_NEAR(ouro->x, -9173.09f, 0.1f);   // on the spawner
+}
+
+TEST(DcClassicRaidsTest, AhnQirajOuroIsDoneOnHisOwnBossState)
+{
+    auto const out = BossRosterRegistry::Apply(531, DcDiffKey::Raid(0), {});
+    DungeonBossInfo const* ouro = FindEntry(out, 15517);
+    ASSERT_NE(ouro, nullptr);
+
+    // Slots as temple_of_ahnqiraj.h numbers them: 7 is Ouro, 8 is C'Thun. The
+    // first write to a slot only stores the state, so no map is needed.
+    Aq40Script cthunDead;
+    cthunDead.SetBossState(7, NOT_STARTED);
+    cthunDead.SetBossState(8, DONE);
+    EXPECT_FALSE(DcAnchorDoneByInstanceScript(*ouro, &cthunDead));
+
+    Aq40Script ouroDead;
+    ouroDead.SetBossState(7, DONE);
+    ouroDead.SetBossState(8, NOT_STARTED);
+    EXPECT_TRUE(DcAnchorDoneByInstanceScript(*ouro, &ouroDead));
 }
 
 TEST(DcClassicRaidsTest, AhnQirajMoundEventGarrisonsUntilOuroIsUp)
