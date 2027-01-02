@@ -610,6 +610,76 @@ namespace
         }
     }
 
+    // --- Blackwing Lair (469) — the three packs in Firemaw's room ----------------
+    //
+    // Firemaw patrols through the room his trash stands in, so a pack fought there brings
+    // him. Raids drag each pack back into Broodlord's emptied room and wait for him to walk
+    // off first.
+    //
+    // FIREMAW'S PATH (waypoints 845720) starts between the packs, runs through the east hall
+    // and up the ramp to the ring room, and back: ~98s a lap. Every row is gated on his turn
+    // point between the packs. From the last moment the gate is open he needs over 40s to get
+    // back to that point, more than the run home takes. The north pack's tag spot lies beside
+    // his path, so its clearance is wider.
+    //
+    // The camp is right behind the wall by the door, 44yd from his turn point, and the tag spots
+    // are close to the door, so the drag is short. The packs only follow when the Technician's Bomb
+    // and the Warlock's Shadow Bolt are cast without SMARTCAST_COMBAT_MOVE; with it they stop in
+    // the room. All rows wait on the west tag spot, 41yd from his turn point and outside every
+    // pack's aggro.
+    //
+    // The wall by the door hides the west pack's nearest technicians from that spot. Its row
+    // tags the member furthest from a point in the east: the warlock in the open doorway.
+    uint32 constexpr BWL_FIREMAW = 11983;
+
+    float constexpr BWL_FIREMAW_TURN_X = -7534.64f, BWL_FIREMAW_TURN_Y = -1036.18f, BWL_FIREMAW_TURN_Z = 448.91f;
+    float constexpr BWL_FIREMAW_PACK_Z = 449.4f, BWL_FIREMAW_PACK_ZBAND = 8.0f;
+
+    struct FiremawRow
+    {
+        uint32 order;
+        char const* name;
+        float standX, standY, standZ;
+        float packX, packY, packRadius;
+        float clearance;
+        // (0,0) => tag the member nearest the tag spot.
+        float avoidX, avoidY;
+    };
+
+    void AddFiremawRows(std::vector<ScriptedPullStage>& t)
+    {
+        // Orders follow the Ebonroc rows': they are unique per map.
+        FiremawRow const rows[] = {
+            {6, "Blackwing Lair — Firemaw's west pack",
+             -7575.5f, -1032.5f, 449.3f, -7549.5f, -1027.0f, 16.0f, 45.0f, -7240.0f, -1035.0f},
+            {7, "Blackwing Lair — Firemaw's south pack",
+             -7545.0f, -1042.0f, 449.24f, -7508.0f, -1049.0f, 24.0f, 45.0f, 0.0f, 0.0f},
+            {8, "Blackwing Lair — Firemaw's north pack",
+             -7510.0f, -996.0f, 449.24f, -7529.0f, -974.0f, 22.0f, 70.0f, 0.0f, 0.0f},
+        };
+        for (FiremawRow const& r : rows)
+        {
+            ScriptedPullStage s;
+            s.mapId         = BWL_MAP;
+            s.bossEntry     = BWL_FIREMAW;
+            s.order         = r.order;
+            s.name          = r.name;
+            s.campX         = -7570.0f; s.campY  = -1063.0f; s.campZ  = 449.16f;
+            s.standX        = r.standX; s.standY = r.standY; s.standZ = r.standZ;
+            s.waitX         = -7575.5f; s.waitY  = -1032.5f; s.waitZ  = 449.3f;
+            s.avoidX        = r.avoidX; s.avoidY = r.avoidY;
+            s.packX         = r.packX;  s.packY  = r.packY;  s.packZ  = BWL_FIREMAW_PACK_Z;
+            s.packRadius    = r.packRadius;
+            s.packZBand     = BWL_FIREMAW_PACK_ZBAND;
+            s.armX          = -7590.0f; s.armY   = -1033.0f; s.armZ   = 449.4f;
+            s.armRadius     = 60.0f;
+            s.entries       = {BWL_SPELLBINDER, BWL_WARLOCK, BWL_OVERSEER, BWL_TECHNICIAN};
+            s.gateBossEntry = BWL_FIREMAW;
+            s.gate = {BWL_FIREMAW_TURN_X, BWL_FIREMAW_TURN_Y, BWL_FIREMAW_TURN_Z, r.clearance, /*walkAway*/ true};
+            t.push_back(s);
+        }
+    }
+
     std::vector<ScriptedPullStage> const& Table()
     {
         static std::vector<ScriptedPullStage> const kStages = []
@@ -768,6 +838,7 @@ namespace
             }
 
             AddBlackwingLairRows(t);
+            AddFiremawRows(t);
 
             std::stable_sort(t.begin(), t.end(),
                              [](ScriptedPullStage const& a, ScriptedPullStage const& b)

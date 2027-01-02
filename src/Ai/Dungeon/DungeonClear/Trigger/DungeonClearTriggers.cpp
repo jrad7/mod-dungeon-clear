@@ -48,6 +48,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearMath.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossHoldDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
 #include "Ai/Dungeon/DungeonClear/Action/BetterLootRollAction.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
@@ -230,6 +231,13 @@ bool DungeonClearIdleTrigger::IsActive()
     // Always claiming this engine slot keeps grind/new-rpg from stealing the
     // tank during the wait.
     return true;
+}
+
+bool DungeonClearBossHoldTrigger::IsActive()
+{
+    if (!IsEnabled(context, bot) || !bot || bot->isDead() || !MayDrive(bot, context))
+        return false;
+    return DcTickMemoAccess::BossHoldStep(bot, context) != DcBossHoldStep::None;
 }
 
 bool DungeonClearAtBossTrigger::IsActive()

@@ -21,6 +21,7 @@ public:
         creators["dungeon clear advance"] = &DungeonClearActionContext::advance;
         creators["dungeon clear engage trash"] = &DungeonClearActionContext::engage_trash;
         creators["dungeon clear engage boss"] = &DungeonClearActionContext::engage_boss;
+        creators["dungeon clear boss hold"] = &DungeonClearActionContext::boss_hold;
         creators["dungeon clear objective arrive"] = &DungeonClearActionContext::objective_arrive;
         creators["dungeon clear objective engage combat"] = &DungeonClearActionContext::objective_engage_combat;
         creators["dungeon clear run event"] = &DungeonClearActionContext::run_event;
@@ -92,6 +93,7 @@ private:
     static Action* advance(PlayerbotAI* ai) { return new DungeonClearAdvanceAction(ai); }
     static Action* engage_trash(PlayerbotAI* ai) { return new DungeonClearEngageTrashAction(ai); }
     static Action* engage_boss(PlayerbotAI* ai) { return new DungeonClearEngageBossAction(ai); }
+    static Action* boss_hold(PlayerbotAI* ai) { return new DungeonClearBossHoldAction(ai); }
     static Action* objective_arrive(PlayerbotAI* ai) { return new DcObjectiveArriveAction(ai); }
     static Action* objective_engage_combat(PlayerbotAI* ai) { return new DcObjectiveEngageCombatAction(ai); }
     static Action* run_event(PlayerbotAI* ai) { return new DcRunEventAction(ai); }

@@ -373,6 +373,20 @@ public:
     bool Execute(Event event) override;
 };
 
+struct DcBossHoldPlace;
+
+class DungeonClearBossHoldAction : public DungeonClearEngageActionBase
+{
+public:
+    DungeonClearBossHoldAction(PlayerbotAI* botAI) : DungeonClearEngageActionBase(botAI, "dungeon clear boss hold") {}
+    bool Execute(Event event) override;
+
+private:
+    void WalkToHold(DcBossHoldPlace const& place, std::string const& bossName);
+    void EndWalk();
+    void PauseBefore(std::string const& bossName, Event const& event);
+};
+
 class DungeonClearEngageBossAction : public DungeonClearEngageActionBase
 {
 public:

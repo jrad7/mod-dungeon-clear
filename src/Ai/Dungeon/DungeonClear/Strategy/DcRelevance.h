@@ -79,6 +79,7 @@ namespace DcRel
     inline constexpr float TransitPack      = 36.0f; // raid: hold the transit pack together
     inline constexpr float HakkarSuppressor = 36.0f; // ST Hakkar: silence a resetting suppressor
     inline constexpr float HakkarFlame      = 35.5f; // ST Hakkar: douse (tie-broken above Pull)
+    inline constexpr float BossHold         = 35.25f; // wait behind a patrolling boss's hold (above Pull)
     inline constexpr float Pull             = 35.0f; // advanced/dynamic pull-to-camp maneuver
     inline constexpr float HakkarLootBlood  = 34.0f; // ST Hakkar: grab blood (below flame)
     // Post-combat rez driver. Runs on ALL bots (the elected rezzer may be a

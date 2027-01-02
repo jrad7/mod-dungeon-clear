@@ -11,6 +11,7 @@
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
 #include "Ai/Dungeon/DungeonClear/Value/DungeonBossesValue.h"
 #include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossHoldDecision.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 
@@ -36,6 +37,10 @@ ObjectGuid DungeonClearPullTargetValue::Calculate()
     if (ScriptedPullStage const* stage = DcTickMemoAccess::ScriptedStage(bot, context))
         if (Unit* member = ScriptedPullRegistry::NearestPackMember(bot, context, *stage))
             return member->GetGUID();
+
+    // Held before a boss: no trash pull is due until he is engaged.
+    if (DcTickMemoAccess::BossHoldStep(bot, context) != DcBossHoldStep::None)
+        return ObjectGuid::Empty;
 
     // Sticky fast path: the governor's per-pack latch IS the target while it
     // still resolves to a valid pull. Deliberately does NOT require it to still

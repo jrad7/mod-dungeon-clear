@@ -12,6 +12,7 @@
 class AiObjectContext;
 class Player;
 class Unit;
+enum class DcBossHoldStep;
 struct DungeonBossInfo;
 struct ScriptedPullStage;
 
@@ -31,6 +32,8 @@ struct ScriptedPullStage;
 //     entry-filtered volume scan PER STAGE with a reachability probe on every
 //     candidate. Cheap-gated to the one map and the arm radius, but inside that
 //     window it is the most expensive thing in the ladder.
+//   - DcBossHold::Step — the boss-hold trigger, its action and the pull-target
+//     value; near the hold it scans every pull row of the boss.
 //
 // This is NOT a cross-tick cache (that was the door-verdict staleness-bug class):
 // the 50ms window can never span two AI ticks (>=100ms apart), so it deduplicates
@@ -46,6 +49,8 @@ struct DcTickMemo
     // Due scripted-pull stage ORDER: -2 unset, -1 none due, >= 0 the stage's order.
     // (-1 is a meaningful answer here, so the "unset" sentinel has to be distinct.)
     std::int32_t scriptedStage = -2;
+    // DcBossHoldStep, or -1 unset.
+    std::int8_t bossHoldStep = -1;
     // Party-level combat predicates (DcCombatFlag::AnyParty*) — full group
     // walks, asked by several rungs per tick and O(N^2)-shaped at raid sizes.
     // The heavy one (held-by-live-enemy: a pathfind per combat reference) also
@@ -109,6 +114,8 @@ public:
     // registry entry point is the uncached one. (Rows are static table entries, so
     // the pointer is stable for the process lifetime.)
     static ScriptedPullStage const* ScriptedStage(Player* bot, AiObjectContext* ctx);
+    // DcBossHold::Step, at most once per tick.
+    static DcBossHoldStep BossHoldStep(Player* bot, AiObjectContext* ctx);
 
     // DcEngageGeometry::IsLevelReachable, memoised per candidate for this tick.
     // Same-level candidates short-circuit without touching the memo; only the

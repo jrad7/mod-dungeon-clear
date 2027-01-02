@@ -60,6 +60,11 @@ AC_ADD_SCRIPT("${CMAKE_CURRENT_LIST_DIR}/src")
 
 AC_ADD_CONFIG_FILE("${CMAKE_CURRENT_LIST_DIR}/conf/mod_dungeon_clear.conf.dist")
 
+# New files added: Action/DcBossHoldAction.cpp, Util/DcBossHold.{h,cpp},
+#   Util/DcBossHoldDecision.h
+#   (Blackwing Lair: once Firemaw's packs are dead the tank waits by the door,
+#    the raid musters and the run pauses until the player resumes.)
+
 # New files added: Action/DcLyceumCloseUpAction.cpp, Util/DcLyceumCloseUpDecision.h
 #   (BRD Lyceum: in a fight inside the room every member stands within 15yd of
 #    the tank — the combat-engine rung that walks a member back, plus the

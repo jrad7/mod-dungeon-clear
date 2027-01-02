@@ -10,6 +10,7 @@
 #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcBossHold.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
@@ -906,6 +907,7 @@ namespace DcRezRecovery
         run.noRezzerSinceMs = 0;
         run.noRezzerQuietSinceMs = 0;
         run.progress.stampMs = 0;  // stranded clock re-arms on the next evaluation
+        DcBossHold::Rearm(run, row->mapId);
 
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
             DcStatusPublisher::SendAddonMessage(

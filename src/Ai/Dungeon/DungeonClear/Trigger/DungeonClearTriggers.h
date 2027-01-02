@@ -21,6 +21,13 @@ public:
     bool IsActive() override;
 };
 
+class DungeonClearBossHoldTrigger : public Trigger
+{
+public:
+    DungeonClearBossHoldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "dungeon clear boss hold", 1) {}
+    bool IsActive() override;
+};
+
 class DungeonClearAtBossTrigger : public Trigger
 {
 public:
