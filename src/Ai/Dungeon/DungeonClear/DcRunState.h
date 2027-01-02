@@ -76,6 +76,10 @@ struct DcRunState
     bool        enabled = false;   // the run's master switch (leader-owned)
     bool        paused  = false;   // soft-stop layered on `enabled`; see OnResume
 
+    // TestRun's explicit tank designation, scoped to its party and to the
+    // startup dc on call. Ordinary parties cannot use the raid Main Tank flag.
+    ObjectGuid  testRunTankGroup;
+
     // This run is on a RAID map — stamped by `dc on` from Map::IsRaid(), read
     // via DcRun::IsRaid. Raid runs change the non-interference contract: DC
     // owns everything BETWEEN fights and stands down completely during a boss

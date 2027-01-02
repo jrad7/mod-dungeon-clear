@@ -319,7 +319,8 @@ Player* DcLeaderSignal::FindLeaderTank(Player* reference)
     // excluded from the candidate set, so two parties of one raid split across
     // maps — or across two copies of the same dungeon — legitimately resolve
     // different leaders.
-    std::pair<uint64, uint64> const key(group->GetGUID().GetRawValue(),
+    ObjectGuid const groupGuid = group->GetGUID();
+    std::pair<uint64, uint64> const key(groupGuid.GetRawValue(),
                                         LeaderCacheMapKey(reference));
     uint32 const now = getMSTime();
 
@@ -379,9 +380,11 @@ Player* DcLeaderSignal::FindLeaderTank(Player* reference)
         if (!memberAI)
             continue;
 
+        DcRunState const& run = DcRun::Of(memberAI);
         DcLeaderElection::Candidate c;
-        c.runOwner = DcRun::Of(memberAI).enabled;
+        c.runOwner = run.enabled;
         c.mainTank = !mainTankGuid.IsEmpty() && member->GetGUID() == mainTankGuid;
+        c.testRunTank = run.testRunTankGroup == groupGuid;
         members.push_back(member);
         candidates.push_back(c);
     }
